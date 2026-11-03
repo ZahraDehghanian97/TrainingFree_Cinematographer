@@ -42,7 +42,8 @@
     "audit:cinematic": "python3 scripts/audit-cinematic-suite.py",
     "test:cinematic": "npm run validate:cinematic && npm run audit:cinematic",
     "timelines:cinematic": "ts-node scripts/generate-optimized-trajectories.ts --suite cinematic --timeline-only",
-    "typecheck:cinematic": "tsc -p tsconfig.cinematic.json"
+    "typecheck:cinematic": "tsc -p tsconfig.cinematic.json",
+    "video:prompt": "ts-node ./scripts/video-prompt.ts"
   },
   "keywords": [],
   "author": "",

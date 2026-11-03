@@ -1,0 +1,33 @@
+{
+  "note": "sha256 of every file delivered so far; regenerated with each drop",
+  "files": {
+    ".env.example": "2b3322c28278645634ba83c4bf1aa7c156b5dec0b848d7205daf95d3a191bc9e",
+    "docs/VIDEO_PIPELINE.md": "a2b2b5102bbdb708921ea09c02ce8735815332105d8e1e5b5b2389c903179b86",
+    "scripts/pin-start-from-tracking.ts": "c92517eea61b0d2d6cdae4c211b5e886b36fbd7fc682cc4dfdde1e973d82b202",
+    "scripts/register-video-environment.ts": "73cecf69530fc5c0be2d309fe3face8742f1e26aeadd90647060a4b6534f20e6",
+    "scripts/scene/build_scene.py": "2c602dde3af0f63add92154300c683bc56ac997029a12f55bfd5e382a906725f",
+    "scripts/scene/check_setup.py": "842505d680fa6a5a62acd5bd8c672a9886a49863cfef7a76d2d547925b8e1a17",
+    "scripts/scene/estimate_scale.py": "558d8b0e7534e7877cdb10b875836f7d8c51f64a30801691e45a250f36972b71",
+    "scripts/scene/propose_subjects.py": "70e934c2c2eb041fc2bda4160a5f6cce4d4b97eb5ebdeb4ec0b22993f0778b83",
+    "scripts/scene/run_pipeline_sam3.py": "8c398448f55a7e1512e5f36200da341b7d1999da08a3b0a3563199d4f14e577d",
+    "scripts/scene/segment_sam3.py": "c2482c046ccd1af7a7cd7ac2749526f73f768decb24b5b426d007fbf65296480",
+    "scripts/scene/test_build_scene.py": "35a0a965fc9617abbe1beb74062b2ed8a8a2a896e82eae310b503086ac80878e",
+    "scripts/scene/test_check_setup.py": "79c46a4e30410d92b84cb3d72addf40f4ec9ab0bca17224e235a9d48d2c396e2",
+    "scripts/scene/test_estimate_scale.py": "7c75d3e63ce0d6d7cde6c896dcb8b8a807c4a147b1b7c6a9e73d6ac692833db0",
+    "scripts/scene/test_propose_subjects.py": "5bad76281e5927c65e0f5be587e014f475a26a85dc31fe20759daefb1651bad9",
+    "scripts/scene/test_segment_sam3.py": "d17f7329eaad881b3760a3182f2ba475545118cbc9606866bb6ccded2ba0c947",
+    "scripts/ttm/README.md": "9b359b9961fa9a04ca983080717b480abd53de46a35ab8d087d0e61a6e5fc8b9",
+    "scripts/ttm/make_ttm_prompt.py": "49cde8f92528718ef086ccb27429c578b10fb1d3a1fd666dccf47ca4edcc3222",
+    "scripts/ttm/prepare_optimizer_view.py": "74a389ed052534be9b4ecf25971bf3c52dc5a6ddd4978874efcb27ed5fc70097",
+    "scripts/ttm/run_video_shot.py": "d9011f2e4465dc8de22ba2752c7ab3a5053028b4a15b6b690adca463ccc1c0af",
+    "scripts/ttm/shot.sh": "73277809b948fc2843ebe583a5b44cc74607051b146becc6f13eb31027c16522",
+    "scripts/ttm/test_make_ttm_prompt.py": "3de526057f75df8be9338d9e701bc130771a104bd0e0c4e0dac8c5934af5b89d",
+    "scripts/ttm/test_run_video_shot.py": "b13284509d9441273b44c8dfa17fbf0f110e359dc56c98ecc0d619db55a295e6",
+    "scripts/video-paths.ts": "68040c22b11725fcf11bc000fe5f7876e481a9b5b700c8ddbd2392b2721b5063",
+    "scripts/video-prompt.ts": "c8c8ce44f6cd6d4572964440fccb2508f11441029aa813fb8a08ce8a7fac4948",
+    "scripts/video-shot-lib.ts": "50d9faf3258a47254330652a4282c5a5d9cf761abb25f1cdf3b829ae8e7e82ae",
+    "src/pipeline/orchestrator.ts": "763a2706fa92a0ea9562a2445820816b8f9f9710ef1c7350aabefee9690010d2",
+    "tests/video-prompt.test.ts": "3a5cf3282f033cd54e08ca3ddebecd75f0829174b1e9a66a0efedd03568beb49",
+    "video/README.md": "0ea2dc4b3065b2c38c99647040e09130b7ad900b0929c80f2c6652bae88973db"
+  }
+}

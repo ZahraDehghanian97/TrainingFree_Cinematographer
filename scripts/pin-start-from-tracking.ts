@@ -54,15 +54,22 @@ function parseArgs(argv: readonly string[]): Map<string, string> {
   return values;
 }
 
-function main(): void {
-  const args = parseArgs(process.argv.slice(2));
-  const scene = args.get("--scene");
-  const shotName = args.get("--shot");
-  if (!scene || !shotName) throw new Error("--scene and --shot are required");
-  const sceneDir = scenePaths(scene);
-  const shot = shotPaths(scene, shotName);
-  const start = Number(args.get("--start") ?? 0);
+export interface StartPin {
+  keyframes: UserCameraKeyframe[];
+  /** Vertical field of view of the source camera at the pinned frame. */
+  fovYDegrees: number;
+  /** Time of the tracking sample actually used (nearest to the requested start). */
+  sourceTime: number;
+  /** Metres per tracker unit applied to the position. */
+  metersPerTrackerUnit: number;
+}
 
+/**
+ * Pure data step, shared by the CLI below and by `video-prompt.ts`: read the scene's tracking
+ * sidecar and registry and return the single start keyframe (plus the lens that goes with it).
+ */
+export function buildStartPin(scene: string, start = 0, root: string = process.cwd()): StartPin {
+  const sceneDir = scenePaths(scene, root);
   const registry = JSON.parse(fs.readFileSync(sceneDir.sceneRegistry, "utf8")) as SceneRegistry;
   const factor = registry.metersPerTrackerUnitApplied;
 
@@ -74,25 +81,43 @@ function main(): void {
   const { fy, imageSize } = source.intrinsics;
   const fovYDegrees = (2 * Math.atan(imageSize[1] / 2 / fy) * 180) / Math.PI;
 
-  const keyframes: UserCameraKeyframe[] = [{
-    id: "source-camera-start",
-    time: start,
-    position: source.position.map((value) => value * factor) as [number, number, number],
-    rotation: source.rotation,
+  return {
+    keyframes: [{
+      id: "source-camera-start",
+      time: start,
+      position: source.position.map((value) => value * factor) as [number, number, number],
+      rotation: source.rotation,
+      fovYDegrees,
+    }],
     fovYDegrees,
-  }];
+    sourceTime: source.t,
+    metersPerTrackerUnit: factor,
+  };
+}
+
+function main(): void {
+  const args = parseArgs(process.argv.slice(2));
+  const scene = args.get("--scene");
+  const shotName = args.get("--shot");
+  if (!scene || !shotName) throw new Error("--scene and --shot are required");
+  const shot = shotPaths(scene, shotName);
+  const start = Number(args.get("--start") ?? 0);
+  const { keyframes, fovYDegrees, sourceTime } = buildStartPin(scene, start);
 
   fs.mkdirSync(shot.directory, { recursive: true });
   fs.writeFileSync(shot.keyframes, `${JSON.stringify({ environmentId: scene, keyframes }, null, 2)}\n`, "utf8");
-  console.log(`Pinned source camera at t=${source.t.toFixed(3)} s (requested ${start}): `
+  console.log(`Pinned source camera at t=${sourceTime.toFixed(3)} s (requested ${start}): `
     + `position ${keyframes[0]!.position!.map((v) => v.toFixed(2)).join(", ")} m, fovY ${fovYDegrees.toFixed(2)} deg `
     + `-> ${path.relative(process.cwd(), shot.keyframes)}\n`
     + `Put this lens in the DSL: {"config":{"type":"nonSubjectAware","intrinsics":{"fov":${fovYDegrees.toFixed(2)}}},"allFrames":true}`);
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error);
-  process.exit(1);
+// Run as a CLI only when executed directly; importing buildStartPin must have no side effects.
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
 }

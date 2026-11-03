@@ -9,6 +9,7 @@ import {
   type CameraOptimizerInput,
   type CameraOptimizerResult,
   type OptimizerOptions,
+  type UserCameraKeyframe,
 } from "../optimizer";
 import {
   generateCameraDirectionDraft,
@@ -83,6 +84,14 @@ export interface RunPromptPipelineOptions {
   groundingResolverFactory?: GroundingResolverFactory;
   injectedGroundingModelId?: string;
   trajectoryOptimizer?: TrajectoryOptimizer;
+  /**
+   * Length of the shot the director should plan, when shorter than the whole
+   * environment clock (e.g. a 5 s generative-video window over a 9 s source
+   * clip). Defaults to the environment's full duration.
+   */
+  shotDurationSeconds?: number;
+  /** Hard/soft camera pins forwarded unchanged to the optimizer. */
+  userKeyframes?: UserCameraKeyframe[];
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -130,7 +139,7 @@ export async function runPromptPipeline(
   const draftStartedAt = Date.now();
   const directorResult = await (options.draftGenerator ?? generateCameraDirectionDraft)(
     directorPrompt,
-    environment.clock.durationSeconds,
+    options.shotDurationSeconds ?? environment.clock.durationSeconds,
     directorOptions,
   );
   timings.draft = Date.now() - draftStartedAt;
@@ -190,6 +199,7 @@ export async function runPromptPipeline(
     {
       environment,
       timeline: flattenedTimeline,
+      ...(options.userKeyframes === undefined ? {} : { userKeyframes: options.userKeyframes }),
       ...(options.optimizer === undefined ? {} : { options: options.optimizer }),
     },
     { abortSignal },

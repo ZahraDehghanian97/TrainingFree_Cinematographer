@@ -42,6 +42,10 @@ export function shotPaths(scene: string, shot: string, root: string = process.cw
   return {
     directory,
     draftCsl: path.join(directory, "draft-csl.json"),
+    /** Prompt pipeline only: the director's CameraDirectionDraft (subject descriptions, not yet bound). */
+    directorDraft: path.join(directory, "director-draft.json"),
+    prompt: path.join(directory, "prompt.txt"),
+    llm: path.join(directory, "llm.json"),
     binding: path.join(directory, "binding.json"),
     csl: path.join(directory, "csl.json"),
     keyframes: path.join(directory, "keyframes.json"),
@@ -60,4 +64,8 @@ export interface SceneRegistry {
   sourceEnvironmentSha256: string;
   /** Environment lengths (metres) = notebook/tracker lengths * this factor. */
   metersPerTrackerUnitApplied: number;
+  /** One sentence about the scene, used for the TTM text prompt (scripts/ttm/make_ttm_prompt.py). */
+  description?: string;
+  /** Where the heavy inputs of the TTM step live (absolute paths on the machine that runs TTM). */
+  sources?: { video?: string; frontend?: string };
 }

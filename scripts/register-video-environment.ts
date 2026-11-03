@@ -14,14 +14,19 @@
  *    audit asserts exactly those two), so each video scene gets its own small catalogue
  *    in video/<scene>/environment/.
  * 3. The factor is stored in video/<scene>/scene.json for later steps (pinning the start
- *    camera, converting the camera path for TTM).
+ *    camera, converting the camera path for TTM). The same file can also carry a one-sentence
+ *    `description` (TTM text prompt) and the `sources` paths of the video and frontend.npz.
  *
  * Usage (from the repo root; layout described in scripts/video-paths.ts)
  *   # first time: copy the notebook outputs into video/<scene>/source/ and list the entities
  *   npm run video:register -- --scene the-pianist \
  *     --environment path/scene.environment.json --tracking path/scene.tracking.json
  *   # then calibrate
- *   npm run video:register -- --scene the-pianist --meters-per-unit 15.2
+ *   npm run video:register -- --scene the-pianist --meters-per-unit 15.2 \
+ *     [--description "A man in a brown coat plays piano in a ruined room."] \
+ *     [--video /path/the-pianist.mp4] [--frontend /path/frontend.npz]
+ *   # metadata can be added or changed later without recalibrating:
+ *   npm run video:register -- --scene the-pianist --description "..." --video ... --frontend ...
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -43,10 +48,13 @@ interface Args {
   importEnvironment?: string;
   importTracking?: string;
   metersPerUnit?: number;
+  description?: string;
+  video?: string;
+  frontend?: string;
 }
 
 function parseArgs(argv: readonly string[]): Args {
-  const known = new Set(["--scene", "--environment", "--tracking", "--meters-per-unit"]);
+  const known = new Set(["--scene", "--environment", "--tracking", "--meters-per-unit", "--description", "--video", "--frontend"]);
   const values = new Map<string, string>();
   for (let index = 0; index < argv.length; index += 1) {
     const [name, inline] = argv[index]!.split("=", 2);
@@ -64,7 +72,12 @@ function parseArgs(argv: readonly string[]): Args {
   }
   const resolve = (name: string): string | undefined =>
     values.has(name) ? path.resolve(process.cwd(), values.get(name)!) : undefined;
-  return { scene, importEnvironment: resolve("--environment"), importTracking: resolve("--tracking"), metersPerUnit };
+  return {
+    scene, importEnvironment: resolve("--environment"), importTracking: resolve("--tracking"), metersPerUnit,
+    ...(values.has("--description") ? { description: values.get("--description")!.trim() } : {}),
+    ...(values.has("--video") ? { video: resolve("--video")! } : {}),
+    ...(values.has("--frontend") ? { frontend: resolve("--frontend")! } : {}),
+  };
 }
 
 const scaleVec = (value: Vec3, factor: number): Vec3 =>
@@ -137,6 +150,10 @@ function median(values: number[]): number {
   return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
+// Labels like "object trk-0003" come from the class-agnostic notebook; the director/grounding LLM cannot
+// match a prompt to them, so they must be replaced by descriptive labels in the scene config first.
+const GENERIC_LABEL = /^(object|entity|track|subject)\b.*|trk-\d+/i;
+
 function summarize(environment: EnvironmentV1, factor: number): void {
   console.log(`Environment ${environment.id}: ${environment.clock.durationSeconds}s, ${environment.entities.length} entities`);
   console.log("entity id | label | born (s) | median size x,y,z (m at this factor) | mean speed (m/s)");
@@ -162,11 +179,37 @@ function summarize(environment: EnvironmentV1, factor: number): void {
     console.log(`${entity.id} | ${entity.label ?? ""} | ${born.toFixed(2)} | `
       + `${size.map((value) => value.toFixed(3)).join(", ")} | ${span > 0 ? (distance * factor / span).toFixed(3) : "n/a"}`);
   }
+  const generic = environment.entities.filter((entity) =>
+    entity.id.startsWith("subject") && (entity.label === undefined || GENERIC_LABEL.test(entity.label)));
+  for (const entity of generic) {
+    console.warn(`WARNING: ${entity.id} has a generic label (${JSON.stringify(entity.label ?? "")}); `
+      + "prompts like 'the man in the brown coat' cannot be grounded to it. Give it a descriptive label in the scene config.");
+  }
+}
+
+function sceneMetadata(args: Args): Pick<SceneRegistry, "description" | "sources"> {
+  const sources = { ...(args.video ? { video: args.video } : {}), ...(args.frontend ? { frontend: args.frontend } : {}) };
+  return {
+    ...(args.description ? { description: args.description } : {}),
+    ...(Object.keys(sources).length > 0 ? { sources } : {}),
+  };
 }
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const paths = scenePaths(args.scene);
+  // Metadata-only update: add or change description / sources of an already calibrated scene.
+  const metadata = sceneMetadata(args);
+  if (args.metersPerUnit === undefined && !args.importEnvironment && !args.importTracking && Object.keys(metadata).length > 0) {
+    if (!fs.existsSync(paths.sceneRegistry)) throw new Error(`${paths.sceneRegistry} does not exist; calibrate first with --meters-per-unit.`);
+    const existing = JSON.parse(fs.readFileSync(paths.sceneRegistry, "utf8")) as SceneRegistry;
+    const updated: SceneRegistry = {
+      ...existing, ...metadata, ...(metadata.sources ? { sources: { ...existing.sources, ...metadata.sources } } : {}),
+    };
+    fs.writeFileSync(paths.sceneRegistry, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
+    console.log(`Updated ${path.relative(process.cwd(), paths.sceneRegistry)}: ${Object.keys(metadata).join(", ")}`);
+    return;
+  }
   fs.mkdirSync(paths.sourceDirectory, { recursive: true });
   // Importing copies the raw notebook outputs next to the scene; the originals are never modified.
   if (args.importEnvironment) fs.copyFileSync(args.importEnvironment, paths.sourceEnvironment);
@@ -232,6 +275,7 @@ async function main(): Promise<void> {
     sourceEnvironmentId: source.id,
     sourceEnvironmentSha256: createHash("sha256").update(raw).digest("hex"),
     metersPerTrackerUnitApplied: factor,
+    ...sceneMetadata(args),
   };
   fs.writeFileSync(paths.sceneRegistry, `${JSON.stringify(registry, null, 2)}\n`, "utf8");
   summarize(loaded, 1);

@@ -33,3 +33,15 @@ htmlcov/
 
 # Operating system metadata
 .DS_Store
+logs/
+
+spatracker_handoff_*/
+logs/
+machine.json
+*.Zone.Identifier
+__pycache__/
+work/
+*.zip
+*.tar.gz
+send_to_claude/
+scale_probe*.py

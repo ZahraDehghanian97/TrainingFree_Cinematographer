@@ -200,6 +200,20 @@ def run(args):
     assert times[-1] <= source_times[-1], "clip runs past the end of the source video"
     chosen = np.abs(source_times[:, None] - times[None]).argmin(axis=0)
 
+    extra_warnings = []
+    source_aspect = source["width"] / source["height"]
+    output_aspect = args.width / args.height
+    if abs(source_aspect / output_aspect - 1) > 0.03:
+        extra_warnings.append(
+            f"source aspect {source_aspect:.3f} differs from the output {output_aspect:.3f} by "
+            f"{abs(source_aspect / output_aspect - 1) * 100:.0f}%: the frame is stretched to {args.width}x{args.height} "
+            f"(geometry stays consistent, but the image TTM sees is anamorphic)")
+    unrendered = float(trajectory.t[-1] - times[-1])
+    if unrendered > 0.1:
+        extra_warnings.append(
+            f"the trajectory is {unrendered:.2f} s longer than the {args.frames}-frame clip: the last part of the "
+            f"planned move is not rendered (plan a shot of {(args.frames - 1) / args.fps:.2f} s or raise --frames)")
+
     with np.load(args.frontend, allow_pickle=False) as archive:
         depths = archive["depths"].astype(np.float32)
         source_poses = archive["c2w"].astype(np.float64)
@@ -314,8 +328,15 @@ def run(args):
         capture.release()
         for writer in writers.values():
             writer.close()
-    assert min(coverage) > args.min_coverage, \
-        f"Insufficient observed-pixel support (min {min(coverage):.3f} <= {args.min_coverage}); shorten the arc or keep the lens"
+    # Low coverage is a property of the experiment (large arcs on a narrow lens leave much to generate),
+    # so it is recorded and printed, not fatal. `--strict-coverage` restores the old abort.
+    warnings = list(extra_warnings)
+    if min(coverage) <= args.min_coverage:
+        message = (f"low observed-pixel support: min {min(coverage):.3f} <= {args.min_coverage} "
+                   f"(final {coverage[-1]:.3f}); TTM must generate most of the frame at the end of the arc")
+        if args.strict_coverage:
+            raise SystemExit(message + "; shorten the arc or keep the lens")
+        warnings.append(message)
 
     np.savez_compressed(args.output / "camera_path.npz", timestamps=times,
                         source_timestamps=source_times[chosen], source_frame_indices=chosen,
@@ -359,6 +380,7 @@ def run(args):
         "valid_fraction_min": min(coverage), "valid_fraction_mean": float(np.mean(coverage)),
         "valid_fraction_final": coverage[-1], "minimum_coverage_required": args.min_coverage,
         "zero_motion_reprojection": zero_validation,
+        "warnings": warnings,
         "source_video": str(args.video), "source_video_sha256": base.sha256(args.video),
         "frontend": str(args.frontend), "frontend_sha256": base.sha256(args.frontend),
         "tracking_sidecar": str(args.sidecar), "tracking_sidecar_sha256": base.sha256(args.sidecar),
@@ -369,7 +391,9 @@ def run(args):
                         "Source frames are sampled by nearest original timestamp"],
     }
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(json.dumps({"complete": True, "output": str(args.output), "valid_fraction_min": min(coverage),
+    for message in warnings:
+        print(f"WARNING: {message}", flush=True)
+    print(json.dumps({"complete": True, "output": str(args.output), "warnings": len(warnings), "valid_fraction_min": min(coverage),
                       "valid_fraction_final": coverage[-1], "zero_motion": zero_validation}), flush=True)
 
 
@@ -387,7 +411,9 @@ def main():
     parser.add_argument("--height", type=int, default=448)
     parser.add_argument("--frames", type=int, default=81)
     parser.add_argument("--fps", type=float, default=16)
-    parser.add_argument("--min-coverage", type=float, default=.25)
+    parser.add_argument("--min-coverage", type=float, default=.25,
+                        help="coverage below this is recorded as a warning (default .25); see --strict-coverage")
+    parser.add_argument("--strict-coverage", action="store_true", help="abort instead of warning when coverage is low")
     parser.add_argument("--prompt-file", type=Path, help="text for TTM; default is the supervisor's pianist prompt")
     parser.add_argument("--start-tolerance-units", type=float, default=0.005,
                         help="max allowed offset between trajectory start and source camera (tracker units)")
