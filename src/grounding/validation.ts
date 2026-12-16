@@ -10,14 +10,25 @@ import type {
   TriggerSpec,
 } from "../types/dsl";
 
+/** Moves defined around a subject: they cannot be planned without one. */
 export const SUBJECT_ANCHORED_MOVEMENTS = new Set<CameraMovementType>([
-  CameraMovementType.DollyIn,
-  CameraMovementType.DollyOut,
   CameraMovementType.ArcLeft,
   CameraMovementType.ArcRight,
   CameraMovementType.Orbit,
   CameraMovementType.Follow,
   CameraMovementType.Track,
+]);
+
+/**
+ * Moves that may name a subject but need not. A dolly's subject keeps that subject framed and sets the
+ * distance floor; the travel itself is measured in the world, unless a follow/track of the same subject
+ * runs with it (optimizer/compiler/dolly-frame.ts). A prompt that names no person or object gives the
+ * dolly no subject. Requiring one made the director invent "the scene" for camera-only prompts, which
+ * grounding then could not bind.
+ */
+export const SUBJECT_OPTIONAL_MOVEMENTS = new Set<CameraMovementType>([
+  CameraMovementType.DollyIn,
+  CameraMovementType.DollyOut,
 ]);
 
 export const SUBJECTLESS_TRANSLATION_MOVEMENTS = new Set<CameraMovementType>([

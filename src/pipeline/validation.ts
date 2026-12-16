@@ -98,6 +98,7 @@ function validateTriggerSemantics(
         if (!Number.isFinite(trigger.distance) || trigger.distance < 0) {
           throw new Error(`${path}.distance must be nonnegative and finite`);
         }
+        if (trigger.after !== undefined) relativeReferences.push({ actionId: trigger.after, path: `${path}.after` });
         break;
       case "velocity":
         if (!COMPARISON_OPERATORS.has(trigger.operator)) {
@@ -115,10 +116,37 @@ function validateTriggerSemantics(
             throw new Error(`${path}.direction must be a nonzero finite world-space vector`);
           }
         }
+        // An event's `after` scope is a dependency like relativeTime: unknown names and
+        // cycles are rejected here, where the director's repair step can still fix them.
+        if (trigger.after !== undefined) relativeReferences.push({ actionId: trigger.after, path: `${path}.after` });
         break;
     }
   });
   return relativeReferences;
+}
+
+/** True when the trigger fires at a fixed time whatever happens in the scene. */
+function startsUnconditionally(trigger: TriggerSpec<SubjectReference>): boolean {
+  if ("triggers" in trigger) {
+    return trigger.operator === "or"
+      ? trigger.triggers.some(startsUnconditionally)
+      : trigger.triggers.every(startsUnconditionally);
+  }
+  return trigger.type === "absoluteTime";
+}
+
+/**
+ * The instructions require at least one action to start at an absolute time. Without one,
+ * every action waits on a scene event (directly or through relativeTime), so an event that
+ * never happens leaves nothing to plan, and the time before the first event has no direction.
+ */
+function validateUnconditionalStart(actions: Map<string, IndexedAction>): void {
+  if ([...actions.values()].some(({ action }) => startsUnconditionally(action.trigger))) return;
+  throw new Error(
+    "No action starts unconditionally: every trigger waits on a scene event. Start at least one action "
+    + "with absoluteTime (the opening move, or a static hold at absoluteTime 0 when the camera should wait "
+    + "for the event).",
+  );
 }
 
 function validateRelativeReferenceGraph(
@@ -300,6 +328,7 @@ export function validateCameraDirectionDraftSemantics(
     );
   }
   validateRelativeReferenceGraph(actions, relativeEdges);
+  validateUnconditionalStart(actions);
   validateActionDurations(actions, draft.totalDuration);
   validatePointConstraintSemantics(actions);
 

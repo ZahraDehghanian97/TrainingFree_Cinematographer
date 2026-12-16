@@ -6,11 +6,20 @@ import { subjectEntityKey } from "./subjects";
 import { subjectTimingParameters } from "../scene/primitive-context";
 import type { AddPrimitive } from "./types";
 
+// Pedestal moves carry no subject of their own (the CSL forbids targets on
+// them), so a standalone pedestal never owns framing here. When one is fused
+// into a Follow rig (conflict-resolution: follow+pedestal=>vertical-follow),
+// the Follow's own holds are removed and the pedestal primitives inherit the
+// Follow's subjectIds; listing pedestals here lets those fused primitives keep
+// owning the subject's framing, as a fused crane already does. Without this
+// the camera did not re-aim while lowering and snapped onto the subject when
+// the next action's framing began.
 const SUBJECT_INTENT = new Set<PrimitiveLoss["sourceType"]>([
   LossFunctionType.DollyInMovement, LossFunctionType.DollyOutMovement,
   LossFunctionType.ArcMovement, LossFunctionType.FollowMovement,
   LossFunctionType.TrackMovement, LossFunctionType.CraneUpMovement,
-  LossFunctionType.CraneDownMovement, LossFunctionType.Static,
+  LossFunctionType.CraneDownMovement, LossFunctionType.PedestalUpMovement,
+  LossFunctionType.PedestalDownMovement, LossFunctionType.Static,
   LossFunctionType.ShotSize, LossFunctionType.FramingPosition,
   LossFunctionType.SubjectView, LossFunctionType.CameraVerticalAngle,
   LossFunctionType.KeepInFrame, LossFunctionType.FramingDutchAngle,
@@ -21,7 +30,8 @@ const MOVEMENT_SUBJECT_INTENT = new Set<PrimitiveLoss["sourceType"]>([
   LossFunctionType.DollyInMovement, LossFunctionType.DollyOutMovement,
   LossFunctionType.ArcMovement, LossFunctionType.FollowMovement,
   LossFunctionType.TrackMovement, LossFunctionType.CraneUpMovement,
-  LossFunctionType.CraneDownMovement, LossFunctionType.Static,
+  LossFunctionType.CraneDownMovement, LossFunctionType.PedestalUpMovement,
+  LossFunctionType.PedestalDownMovement, LossFunctionType.Static,
 ]);
 
 type SubjectIntent = Pick<PrimitiveLoss,

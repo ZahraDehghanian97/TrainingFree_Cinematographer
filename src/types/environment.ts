@@ -203,6 +203,13 @@ export interface EnvironmentV1 {
   evaluation?: {
     distanceMetric: "boundsSurface" | "anchorCenter";
     epsilon?: number;
+    /**
+     * Speed (m/s) at or below which a subject counts as stopped for velocity triggers
+     * that mean "stops" / "starts moving" (see trigger-events.ts). Default 0.3.
+     */
+    stopSpeed?: number;
+    /** Centred window (s) over which that test measures net speed (distance covered / time). Default 0.5. */
+    stopWindowSeconds?: number;
   };
   world?: {
     background?: string;

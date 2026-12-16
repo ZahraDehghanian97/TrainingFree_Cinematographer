@@ -1,0 +1,429 @@
+{
+ "schemaVersion": "1.0",
+ "kind": "blenderSceneSpec",
+ "sceneId": "blender-mini",
+ "description": "A person walks toward the camera on flat ground.",
+ "source": {
+  "video": "mini.mp4",
+  "fps": 25.0,
+  "frames": [
+   0,
+   100
+  ],
+  "letterboxRows": [
+   0,
+   535
+  ],
+  "imageSize": [
+   1280,
+   535
+  ]
+ },
+ "coordinates": {
+  "upAxis": "+Y",
+  "cameraForwardAxis": "-Z",
+  "lengthUnit": "meter"
+ },
+ "assumptions": {
+  "note": "test fixture"
+ },
+ "ground": {
+  "y": 0.0,
+  "size": 200.0,
+  "surface": "sand"
+ },
+ "camera": {
+  "id": "source_camera",
+  "samples": [
+   {
+    "t": 0.0,
+    "sourceFrame": 0,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 0.4,
+    "sourceFrame": 10,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 0.8,
+    "sourceFrame": 20,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 1.2,
+    "sourceFrame": 30,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 1.6,
+    "sourceFrame": 40,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 2.0,
+    "sourceFrame": 50,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 2.4,
+    "sourceFrame": 60,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 2.8,
+    "sourceFrame": 70,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 3.2,
+    "sourceFrame": 80,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 3.6,
+    "sourceFrame": 90,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   },
+   {
+    "t": 4.0,
+    "sourceFrame": 100,
+    "position": [
+     0,
+     1.5,
+     0
+    ],
+    "rotation": [
+     -0.01,
+     0,
+     0,
+     0.99995
+    ],
+    "intrinsics": {
+     "fx": 2000.0,
+     "fy": 2000.0,
+     "cx": 640,
+     "cy": 267.5,
+     "imageSize": [
+      1280,
+      535
+     ]
+    }
+   }
+  ]
+ },
+ "subjects": [
+  {
+   "id": "subject_1",
+   "label": "walking person",
+   "kind": "human",
+   "size": [
+    0.5,
+    1.7,
+    0.3
+   ],
+   "samples": [
+    {
+     "t": 0.0,
+     "position": [
+      0.0,
+      0.85,
+      -10.0
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 0.4,
+     "position": [
+      0.0,
+      0.85,
+      -9.8
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 0.8,
+     "position": [
+      0.0,
+      0.85,
+      -9.6
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 1.2,
+     "position": [
+      0.0,
+      0.85,
+      -9.4
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 1.6,
+     "position": [
+      0.0,
+      0.85,
+      -9.2
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 2.0,
+     "position": [
+      0.0,
+      0.85,
+      -9.0
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 2.4,
+     "position": [
+      0.0,
+      0.85,
+      -8.8
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 2.8,
+     "position": [
+      0.0,
+      0.85,
+      -8.6
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 3.2,
+     "position": [
+      0.0,
+      0.85,
+      -8.4
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 3.6,
+     "position": [
+      0.0,
+      0.85,
+      -8.2
+     ],
+     "yawDegrees": 0.0
+    },
+    {
+     "t": 4.0,
+     "position": [
+      0.0,
+      0.85,
+      -8.0
+     ],
+     "yawDegrees": 0.0
+    }
+   ]
+  }
+ ],
+ "backdrop": []
+}

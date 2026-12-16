@@ -223,6 +223,15 @@ export function resolveBandConflicts({
       primitive.sourceType === LossFunctionType.FollowMovement
       && primitive.sourceActionId === follow.loss.sourceActionId
       && subjectEntityKey(input, subjectIdsFromParameters(primitive.parameters)) === followKey;
+    // A separately authored maintainDistance on the Follow's subject compiles
+    // to the same distanceHold as the Follow's own, and contradicts a relative
+    // rig move in the same way: with the fused pedestal's subject-relative
+    // straight-axis hold it fixes both the 3D distance and the horizontal
+    // offset, which leaves no freedom for the requested height change.
+    const holdsRigDistance = (primitive: PrimitiveLoss): boolean =>
+      primitive.type === "distanceHold"
+      && primitive.sourceType === LossFunctionType.MaintainDistance
+      && subjectEntityKey(input, subjectIdsFromParameters(primitive.parameters)) === followKey;
     // After a genuine relative move, hold its resulting rig offset. Unrelated
     // band boundaries keep the original reference and cannot reset the target.
     const completedEnds = input.timeline.timeline.flatMap((segment) => {
@@ -236,7 +245,8 @@ export function resolveBandConflicts({
     if (completedEnds.length > 0) {
       const referenceTime = Math.max(...completedEnds);
       for (const primitive of bandPrimitives()) {
-        if (!ownsFollow(primitive) || !["relativeOffsetHold", "distanceHold"].includes(primitive.type)) continue;
+        const followHold = ownsFollow(primitive) && ["relativeOffsetHold", "distanceHold"].includes(primitive.type);
+        if (!followHold && !holdsRigDistance(primitive)) continue;
         primitive.parameters.referenceTime = referenceTime;
         if (primitive.type === "distanceHold") {
           delete primitive.parameters.distance;
@@ -264,9 +274,29 @@ export function resolveBandConflicts({
         ...(subjectIdsFromParameters(primitive.parameters).length > 0 ? {} : { subjectIds: followIds }),
       };
     }
-    const removed = removeWhere((primitive) => ownsFollow(primitive)
-      && ["relativeOffsetHold", "velocityMatch", "distanceHold"].includes(primitive.type));
+    const rigDistanceHolds = bandPrimitives().filter(holdsRigDistance)
+      .map((primitive) => ({ ...primitive, parameters: { ...primitive.parameters } }));
+    const removed = removeWhere((primitive) => (ownsFollow(primitive)
+      && ["relativeOffsetHold", "velocityMatch", "distanceHold"].includes(primitive.type))
+      || holdsRigDistance(primitive));
     const addedIds: string[] = [];
+    for (const hold of rigDistanceHolds) {
+      // As with a Follow distance below: an explicit distance is the rig
+      // distance where the hold starts, not a persistent target during the move.
+      const explicit = hold.parameters.distance ?? hold.parameters.targetDistance;
+      if (typeof explicit !== "number" || hold.startTime < band.startTime - 1e-9
+        || hold.startTime > band.endTime + 1e-9) continue;
+      const span = band.active.find((candidate) => candidate.loss.type === LossFunctionType.MaintainDistance
+        && candidate.loss.sourceActionId === hold.sourceActionId);
+      addedIds.push(add({
+        type: "distanceHold", channel: "subjectRelative", role: "primary",
+        parameters: { ...followPrimitive.parameters, distance: explicit },
+      }, {
+        startTime: hold.startTime, endTime: hold.startTime,
+        sourceType: LossFunctionType.MaintainDistance, sourceActionId: hold.sourceActionId,
+        sourceWeight: span?.weight ?? 1,
+      }).id);
+    }
     const requestedDistance = follow.loss.parameters.distance;
     if (typeof requestedDistance === "number" && band.startTime <= follow.sourceStartTime + 1e-9
       && band.endTime >= follow.sourceStartTime - 1e-9) {

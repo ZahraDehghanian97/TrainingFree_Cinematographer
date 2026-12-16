@@ -9,7 +9,7 @@ import type { CameraDirectionDraft } from "../src/types/dsl";
 import type { ResolveSubjectsRequest, SubjectResolver } from "../src/types/subject-binding";
 import { fixedDraftGenerator } from "../src/pipeline/orchestrator";
 import { generateShot } from "../scripts/video-prompt";
-import { injectLensConstraint, lensRange, waitForReachable } from "../scripts/video-shot-lib";
+import { injectLensConstraint, lensRange, shiftToWindow, waitForReachable } from "../scripts/video-shot-lib";
 
 const draft = (): CameraDirectionDraft => ({
   totalDuration: 4,
@@ -42,6 +42,30 @@ test("injectLensConstraint leaves an action that already fixes the fov alone", (
   const second = injectLensConstraint(first, 30);
   assert.deepEqual(second.actionIds, []);
   assert.equal(second.draft.sections[0]!.actions[0]!.constraints!.length, 1);
+});
+
+test("shiftToWindow moves the plan into the shot window and leaves its input alone", () => {
+  const original = draft();
+  original.sections[0]!.actions.push({
+    id: "dolly_after", trigger: { type: "relativeTime", actionId: "arc_right", reference: "end" as never, offset: 0 },
+    movement: { act: "dollyIn" as never, targets: [{ ref: "main", description: "the main person" }] },
+  } as never);
+  original.sections[0]!.actions.push({
+    id: "on_event",
+    trigger: { operator: "or", triggers: [{ type: "absoluteTime", time: 1 },
+      { type: "velocity", subject: { ref: "main", description: "x" }, operator: "lt" as never, speed: 0.1 }] },
+    movement: { act: "static" as never },
+  } as never);
+  const { draft: shifted, eventTriggeredActionIds } = shiftToWindow(original, 1.7);
+  assert.equal(shifted.totalDuration, 5.7);
+  assert.deepEqual(shifted.sections[0]!.actions[0]!.trigger, { type: "absoluteTime", time: 1.7 });
+  assert.equal((shifted.sections[0]!.actions[1]!.trigger as { offset: number }).offset, 0);   // follows its reference
+  assert.equal((shifted.sections[0]!.actions[2]!.trigger as { triggers: { time?: number }[] }).triggers[0]!.time, 2.7);
+  assert.deepEqual(eventTriggeredActionIds, ["on_event"]);
+  assert.equal(original.totalDuration, 4);
+  assert.deepEqual(original.sections[0]!.actions[0]!.trigger, { type: "absoluteTime", time: 0 });
+  assert.equal(shiftToWindow(draft(), 0).draft.totalDuration, 4);                             // start 0: unchanged
+  assert.throws(() => shiftToWindow(draft(), -1));
 });
 
 test("injectLensConstraint rejects impossible fields of view", () => {
@@ -113,7 +137,7 @@ test("generateShot: pinned start, shot window, optional lens hold, all artifacts
   const held = await generateShot({ ...base, shot: "held", autoLens: true });
   const lens = lensRange(held.trajectory)!;
   assert.ok(lens.max - lens.min < 0.05, `lens should stay on the source value, got ${lens.min}-${lens.max}`);
-  assert.ok(Math.abs(lens.min - held.metadata.sourceCamera.fovYDegrees) < 0.05);
+  assert.ok(Math.abs(lens.min - held.metadata.sourceCamera!.fovYDegrees) < 0.05);
   assert.ok((held.metadata.startPinErrorMeters ?? 1) < 1e-3, "first sample sits on the pinned source camera");
   assert.ok(held.trajectory.samples.at(-1)!.t <= 4 + 1e-9, "trajectory is trimmed to the shot window");
   assert.deepEqual(held.metadata.lensInjectedActionIds, ["arc_right"]);
@@ -122,6 +146,12 @@ test("generateShot: pinned start, shot window, optional lens hold, all artifacts
   }
 
   assert.equal(held.metadata.warnings.some((w: string) => w.includes("planned")), false, "director matched the requested length");
+  const late = await generateShot({ ...base, shot: "late", start: 2, shotSeconds: 4, autoLens: true });
+  assert.equal(late.trajectory.samples[0]!.t, 2, "the shot starts at the window start");
+  assert.ok(Math.abs(late.trajectory.samples.at(-1)!.t - 6) < 1e-6, "and ends at start + length");
+  assert.equal(late.metadata.options.planShiftedBySeconds, 2);
+  const lateLens = lensRange(late.trajectory)!;
+  assert.ok(lateLens.max - lateLens.min < 0.05, "the plan covers the whole window, so the lens is held to the end");
   const free = await generateShot({ ...base, shot: "free" });
   assert.deepEqual(free.metadata.lensInjectedActionIds, []);
 });

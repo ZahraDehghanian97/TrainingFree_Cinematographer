@@ -38,6 +38,19 @@ export interface DistanceEventTrigger<
   operator: ComparisonOperator;
   /** Nonnegative distance threshold in meters. Fires on the first matching sample. */
   distance: number;
+  /**
+   * Optional action ID: search for this event only from the moment that action
+   * starts (its first occurrence after it), not from the start of the shot.
+   * "Settle when the character halts" after a push-in sets after to the push-in.
+   */
+  after?: string;
+  /**
+   * Fire when the condition BECOMES true: it must be false at some moment after the
+   * search starts (the shot start, or `after`'s start) and true later. "When the
+   * character stops" is an onset (they were moving); "while they stand still" is not,
+   * and fires at once if it already holds. Omitted: false.
+   */
+  onset?: boolean;
 }
 
 export interface VelocityEventTrigger<
@@ -54,6 +67,19 @@ export interface VelocityEventTrigger<
    * speed magnitude. Fires on the first sample satisfying the comparison.
    */
   direction?: Vector3;
+  /**
+   * Optional action ID: search for this event only from the moment that action
+   * starts (its first occurrence after it), not from the start of the shot.
+   * "Settle when the character halts" after a push-in sets after to the push-in.
+   */
+  after?: string;
+  /**
+   * Fire when the condition BECOMES true: it must be false at some moment after the
+   * search starts (the shot start, or `after`'s start) and true later. "When the
+   * character stops" is an onset (they were moving); "while they stand still" is not,
+   * and fires at once if it already holds. Omitted: false.
+   */
+  onset?: boolean;
 }
 
 export type EventTrigger<TTarget extends CameraTargetDescriptor = Target> =

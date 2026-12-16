@@ -157,9 +157,12 @@ export function auditTrajectory(fixture:ResolvedPromptExampleFixture,env:Environ
   for(const a of actions){
     const start=a.startTime!,end=a.endTime!,at=times(start,end),act=a.movement.act,params=a.movement.parameters??{},ids=a.movement.targets?.map(t=>t.id)??[];
     const overlap=actions.filter(b=>b.id!==a.id&&b.startTime!<end-1e-6&&b.endTime!>start+1e-6);
-    const relativeIds=overlap.find(b=>['follow','track'].includes(b.movement.act))?.movement.targets?.map(t=>t.id)??ids;
+    // Travel is measured against a subject only while a follow/track rides with it; a dolly alone is
+    // measured in the world, like the optimizer (optimizer/compiler/dolly-frame.ts).
+    const ridden=overlap.find(b=>['follow','track'].includes(b.movement.act))?.movement.targets?.map(t=>t.id);
+    const relativeIds=ridden??(act==='dollyIn'||act==='dollyOut'?[]:ids);
     const position=(t:number)=>camera(t).position;
-    const relative=(t:number)=>sub(position(t),center(relativeIds,t));
+    const relative=(t:number)=>relativeIds.length?sub(position(t),center(relativeIds,t)):position(t);
     const delta=sub(relative(beforeCut(end)),relative(start));
     if(arc.has(act)&&ids.length){
       const angles=at.map(t=>{const d=sub(position(t),center(ids,t));return Math.atan2(d[0],d[2]);});let total=0;

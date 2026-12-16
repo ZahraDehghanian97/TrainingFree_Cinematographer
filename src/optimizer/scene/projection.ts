@@ -49,6 +49,41 @@ export function aabbCorners(box: WorldAabbV1): Vec3[] {
   return result;
 }
 
+/**
+ * How far a box lies outside the camera's view, as an angle: for each corner, how many radians its direction lies
+ * beyond the lens's half-angle (horizontally and vertically), divided by the lens's full angle on that axis, so
+ * 1 = one frame width/height, as the screen overflow it replaces. The worst corner counts.
+ *
+ * Unlike overflow in screen coordinates it stays finite and keeps growing all the way round: a box close in front
+ * (at most about 90 degrees off-axis) can never cost more than one beside the camera, and one beside never more
+ * than one behind. Screen overflow grows without limit as the camera nears a box and has no measure behind the
+ * camera, which made flying past a subject cheaper than stopping close in front of it.
+ */
+export function angularFrameOverflow(
+  box: WorldAabbV1,
+  cameraPosition: Vec3,
+  cameraRotation: Quat,
+  fovYDegrees: number,
+  aspectRatio: number,
+): number {
+  const tangent = projectionTangent(fovYDegrees, aspectRatio);
+  const halfVertical = Math.atan(tangent);
+  const halfHorizontal = Math.atan(tangent * aspectRatio);
+  const inverse = conjugateQuat(cameraRotation);
+  let worst = 0;
+  for (const corner of aabbCorners(box)) {
+    const local = rotate3(add3(corner, scale3(cameraPosition, -1)), inverse);
+    const depth = -local[2];
+    // atan2 against the forward depth: 0 on the axis, 90 degrees beside the camera, 180 degrees straight behind.
+    const horizontal = Math.abs(Math.atan2(local[0], depth));
+    const vertical = Math.abs(Math.atan2(local[1], depth));
+    worst = Math.max(worst,
+      (horizontal - halfHorizontal) / (2 * halfHorizontal),
+      (vertical - halfVertical) / (2 * halfVertical));
+  }
+  return Math.max(0, worst);
+}
+
 export function projectWorldPoint(
   point: Vec3,
   cameraPosition: Vec3,

@@ -22,6 +22,7 @@ import type {
   PrimitiveDescriptor,
 } from "./types";
 import { validateSemanticTargets } from "../config/semantic-targets";
+import { dollyProgressFrame } from "./dolly-frame";
 
 const EASED_POINT_ENDPOINT_TYPES = new Set([
   LossFunctionType.ShotSize, LossFunctionType.FramingPosition,
@@ -30,10 +31,42 @@ const EASED_POINT_ENDPOINT_TYPES = new Set([
   LossFunctionType.MinPath,
 ]);
 
+/**
+ * Experiment hook: TFC_OPTIMIZER_WEIGHTS='{"globalMinPath":0.25}' overrides optimizer weights for this
+ * process (and its optimizer workers, which inherit the environment). Unset, nothing changes. Used to
+ * test a stronger path-length cost against the runaway (scripts/et-batch.ts records the value in its
+ * summary). Unknown names or non-finite values are an error, so a typo cannot pass silently.
+ */
+export function experimentWeightOverrides(
+  raw: string | undefined = process.env.TFC_OPTIMIZER_WEIGHTS,
+): Partial<OptimizerWeights> {
+  if (!raw || !raw.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`TFC_OPTIMIZER_WEIGHTS is not JSON: ${raw}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("TFC_OPTIMIZER_WEIGHTS must be a JSON object of weight names to numbers");
+  }
+  const out: Partial<OptimizerWeights> = {};
+  for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!(name in DEFAULT_OPTIMIZER_WEIGHTS)) throw new Error(`TFC_OPTIMIZER_WEIGHTS: unknown weight "${name}"`);
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new Error(`TFC_OPTIMIZER_WEIGHTS: "${name}" must be a finite number >= 0`);
+    }
+    (out as Record<string, number>)[name] = value;
+  }
+  return out;
+}
+
 export function compileLossPlan(input: CameraOptimizerInput): CompiledLossPlan {
   validateSemanticTargets(input.options?.semanticTargets);
   const durationSeconds = input.environment.clock.durationSeconds;
-  const weights: OptimizerWeights = { ...DEFAULT_OPTIMIZER_WEIGHTS, ...input.options?.weights };
+  const weights: OptimizerWeights = {
+    ...DEFAULT_OPTIMIZER_WEIGHTS, ...input.options?.weights, ...experimentWeightOverrides(),
+  };
   const { primitives, add } = createPrimitiveStore(weights);
   const conflicts: ConflictResolution[] = [];
   const warnings: string[] = [];
@@ -44,9 +77,12 @@ export function compileLossPlan(input: CameraOptimizerInput): CompiledLossPlan {
     const bandStartIndex = primitives.length;
     const highLevelTypes: LossFunctionType[] = [];
 
+    const bandLosses = band.active.map((active) => active.loss);
     for (const span of band.active) {
       const { loss } = span;
       highLevelTypes.push(loss.type);
+      // A dolly is measured in the world unless a follow/track of its subject rides along (dolly-frame.ts).
+      const progressFrame = dollyProgressFrame(loss, bandLosses);
       const priorityScale = 1 + Math.max(0, finiteNumber(loss.priority, 0)) * 0.1;
       const sourceWeight = span.weight * priorityScale;
       const context: CompileBandContext = {
@@ -69,6 +105,7 @@ export function compileLossPlan(input: CameraOptimizerInput): CompiledLossPlan {
               parameters: {
                 referenceTime: span.sourceStartTime,
                 ...(descriptor.parameters ?? {}),
+                ...(progressFrame ? { progressFrame } : {}),
                 ...(windows.length > 0 ? { motionTransitions: windows } : {}),
               },
             }
@@ -76,6 +113,7 @@ export function compileLossPlan(input: CameraOptimizerInput): CompiledLossPlan {
               ...descriptor,
               parameters: {
                 ...(descriptor.parameters ?? {}),
+                ...(progressFrame ? { progressFrame } : {}),
                 pointTime: span.pointTime,
                 ...(span.easing ? { easing: span.easing } : {}),
               },

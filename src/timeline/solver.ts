@@ -26,12 +26,13 @@ import {
 import type { CameraConfig, Target } from "../types/camera";
 import { validatePointConstraintEasing } from "./easing";
 import { assertResolvedCameraDirection } from "../grounding/validation";
-import { resolveActionTimings, type TimedAction } from "./timing";
+import { resolveActionTimings, type ActionTimingOptions, type TimedAction } from "./timing";
 import type { EnvironmentV1 } from "../types/environment";
 
 export function solveTimeline(
   dsl: CameraDirectionDSL,
   environment?: EnvironmentV1,
+  options: ActionTimingOptions = {},
 ): TimelineSolverOutput {
   assertResolvedCameraDirection(dsl);
   const sections: SectionSolverOutput[] = [];
@@ -41,6 +42,7 @@ export function solveTimeline(
     dsl.sections,
     totalDuration,
     environment,
+    options,
   );
 
   for (const section of dsl.sections) {
@@ -61,7 +63,7 @@ export function solveTimeline(
       constraints: resolvedActions.flatMap(buildActionConstraints),
     });
   }
-  
+
   const timeWarp: TimeWarpSegment[] = [];
 
   for (const action of allResolvedActions) {
@@ -133,10 +135,20 @@ function buildMovementLossParameters(
 
     case CameraMovementType.TruckLeft:
     case CameraMovementType.TruckRight:
+      return {
+        ...(p.distance === undefined ? {} : { distance: p.distance }),
+        ...generalParameters,
+      };
+
+    // A pedestal's travel is vertical, so the director may give it as
+    // heightChange (the crane's name for the same amount). The pedestal loss
+    // reads `distance`; without this alias a stated height was dropped and the
+    // rise ran unbounded. Mirrors the crane case, which accepts `distance`.
     case CameraMovementType.PedestalUp:
     case CameraMovementType.PedestalDown:
       return {
-        ...(p.distance === undefined ? {} : { distance: p.distance }),
+        ...(p.distance === undefined && p.heightChange === undefined
+          ? {} : { distance: p.distance ?? p.heightChange }),
         ...generalParameters,
       };
 

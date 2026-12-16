@@ -7,7 +7,9 @@
  * Nothing about the LLM stages is reimplemented: this script calls `runPromptPipeline`
  * (src/pipeline/orchestrator.ts), the same function the Camera Lab web app uses, and adds only what
  * a video shot needs around it:
- *   1. pin the optimizer's first camera to the REAL source camera (hard keyframe, from the tracking sidecar)
+ *   1. pin the optimizer's first camera to the REAL source camera (hard keyframe, from the tracking sidecar);
+ *      --free-start skips this: the optimizer then chooses the start pose itself (e.g. for Vista4D, which does not
+ *      need frame 0 to match the source frame the way TTM does)
  *   2. plan only the generated clip's window (default 81 frames at 16 fps = 5.0 s), not the whole clip
  *   3. optionally hold the source lens during the shot (--auto-lens, see video-shot-lib.ts)
  *   4. open the network only for the two LLM stages (NET2_CMD, see below)
@@ -23,6 +25,7 @@
  *   --shot-seconds S       shot length planned by the director (default 5.0 = 81 frames at 16 fps)
  *   --start S              clip start inside the source video (default 0; shot window is [S, S+shot-seconds])
  *   --auto-lens            hold the source camera's field of view with a nonSubjectAware constraint
+ *   --free-start           do not pin the first camera to the source camera (keyframes.json is written empty)
  *   --iterations N, --output-fps F   optimizer budget / output sampling (defaults: pipeline default, 16)
  *   --no-net2              do not call NET2_CMD (use when the machine already has internet)
  *
@@ -35,8 +38,9 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
-import { generateCameraDirectionDraft } from "../src/pipeline/director";
-import { runPromptPipeline, type DraftGenerator } from "../src/pipeline/orchestrator";
+import { generateCameraDirectionDraft, repairDraftTiming } from "../src/pipeline/director";
+import { runPromptPipeline, type DraftGenerator, type TimingRepairer } from "../src/pipeline/orchestrator";
+import { resolveActionTimings } from "../src/timeline/timing";
 import type { SubjectResolver } from "../src/types/subject-binding";
 import { EnvironmentRepository } from "../src/pipeline/environment-repository";
 import type { DirectorGenerationResult } from "../src/pipeline/director";
@@ -44,13 +48,13 @@ import { DEFAULT_OPTIONS } from "../src/optimizer/config/defaults";
 import { assertCameraTrajectoryV1 } from "../web/src/trajectory-loader";
 import { buildStartPin } from "./pin-start-from-tracking";
 import { type SceneRegistry, scenePaths, shotPaths } from "./video-paths";
-import { injectLensConstraint, lensRange, startPinError, trimTrajectory, waitForReachable } from "./video-shot-lib";
+import { injectLensConstraint, lensRange, shiftToWindow, startPinError, trimTrajectory, waitForReachable } from "./video-shot-lib";
 
 const KNOWN = new Set([
   "--scene", "--shot", "--prompt", "--prompt-file", "--shot-seconds", "--start",
-  "--auto-lens", "--iterations", "--output-fps", "--no-net2",
+  "--auto-lens", "--iterations", "--output-fps", "--no-net2", "--free-start",
 ]);
-const FLAGS = new Set(["--auto-lens", "--no-net2"]);
+const FLAGS = new Set(["--auto-lens", "--no-net2", "--free-start"]);
 // TTM: 81 frames at 16 fps span (81 - 1) / 16 = 5.0 s; the converter renders exactly that window.
 export const DEFAULT_SHOT_SECONDS = 80 / 16;
 
@@ -99,6 +103,8 @@ export interface ShotRequest {
   start?: number;
   shotSeconds?: number;
   autoLens?: boolean;
+  /** Pin the first camera to the source camera (default true). false = the optimizer picks the start pose. */
+  pinStart?: boolean;
   iterations?: number;
   outputFps?: number;
   /** Program run with `login` before and `logout` after the LLM stages. */
@@ -107,6 +113,8 @@ export interface ShotRequest {
   draftGenerator?: DraftGenerator;
   /** Test injection: replaces the grounding LLM (see runPromptPipeline). */
   subjectResolver?: SubjectResolver;
+  /** One director repair when an event never happens (see runPromptPipeline); false turns it off. */
+  timingRepair?: TimingRepairer | false;
 }
 
 export async function generateShot(request: ShotRequest) {
@@ -128,25 +136,40 @@ export async function generateShot(request: ShotRequest) {
   const iterations = request.iterations
     ?? (Number(process.env.PIPELINE_OPTIMIZER_ITERATIONS) || DEFAULT_OPTIONS.iterations);
   const autoLens = request.autoLens === true;
+  const pinStart = request.pinStart !== false;
 
-  // 1. pin the real source camera at the start of the window
-  const pin = buildStartPin(scene, start, root);
+  // 1. pin the real source camera at the start of the window (optional). The source camera is still read when
+  //    --auto-lens needs its field of view; with neither, the scene does not need a source camera at all.
+  const pin = pinStart || autoLens ? buildStartPin(scene, start, root) : undefined;
+  const userKeyframes = pinStart && pin ? pin.keyframes : [];
   fs.mkdirSync(shot.directory, { recursive: true });
-  writeJson(shot.keyframes, { environmentId: scene, keyframes: pin.keyframes });
+  writeJson(shot.keyframes, {
+    environmentId: scene, keyframes: userKeyframes,
+    ...(pinStart ? {} : { note: "start pose not pinned (--free-start): the optimizer chose the first camera" }),
+  });
   fs.writeFileSync(shot.prompt, `${prompt}\n`, "utf8");
 
   // 2./3. the director call is wrapped only to (a) capture token usage, (b) optionally add the lens
   const generate: DraftGenerator = request.draftGenerator ?? generateCameraDirectionDraft;
   let directorResult: DirectorGenerationResult | undefined;
   let lensActions: string[] = [];
-  const draftGenerator: DraftGenerator = async (text, duration, options) => {
-    const result = await generate(text, duration, options);
+  let eventActions: string[] = [];
+  // the director writes the shot from t = 0; the scene, the pin and the trim use scene time [start, start + length]
+  const place = (result: DirectorGenerationResult): DirectorGenerationResult => {
     directorResult = result;
-    if (!autoLens) return result;
-    const injected = injectLensConstraint(result.draft, pin.fovYDegrees);
+    const shifted = shiftToWindow(result.draft, start);
+    eventActions = shifted.eventTriggeredActionIds;
+    if (!autoLens || !pin) return { ...result, draft: shifted.draft };
+    const injected = injectLensConstraint(shifted.draft, pin.fovYDegrees);
     lensActions = injected.actionIds;
     return { ...result, draft: injected.draft };
   };
+  const draftGenerator: DraftGenerator = async (text, duration, options) => place(await generate(text, duration, options));
+  // A timing repair works on the director's own draft (shot time, no injected lens), then is placed the same way.
+  const repairBase = request.timingRepair === false ? false : (request.timingRepair ?? repairDraftTiming);
+  const timingRepair: TimingRepairer | false = repairBase === false ? false
+    : async (text, duration, _placedDraft, failure, options) =>
+      place(await repairBase(text, duration, directorResult!.draft, failure, options));
 
   // 4. network only while the LLMs run, and only a session this script opened itself.
   //    If the Gateway already answers, someone (you, in the shell) has a working session: leave it alone.
@@ -180,13 +203,17 @@ export async function generateShot(request: ShotRequest) {
   try {
     result = await runPromptPipeline(environment, prompt, {
       shotDurationSeconds: shotSeconds,
-      userKeyframes: pin.keyframes,
+      windowStart: start,              // events searched from the window start; scene events given in shot time
+      userKeyframes,
       draftGenerator,
+      timingRepair,
       ...(request.subjectResolver === undefined ? {} : { subjectResolver: request.subjectResolver }),
       optimizer: { iterations, outputFps },
       onProgress: (update) => {
         console.log(`[${update.stage}] ${update.status}${update.elapsedMilliseconds === undefined ? "" : ` (${(update.elapsedMilliseconds / 1000).toFixed(1)} s)`}`);
-        if (update.stage === "grounding" && update.status === "completed") goOffline();
+        // Offline once the timeline resolved: a timing repair (one more director and grounding call) may follow
+        // the first grounding.
+        if (update.stage === "timeline" && update.status === "completed") goOffline();
       },
     });
   } finally {
@@ -194,11 +221,12 @@ export async function generateShot(request: ShotRequest) {
   }
 
   // 5. outputs, same names as optimize-video-environment.ts so TTM tooling is unchanged
-  const end = start + result.resolvedCsl.totalDuration;
+  const end = result.resolvedCsl.totalDuration;          // already in scene time (shiftToWindow)
+  const plannedSeconds = end - start;
   const trajectory = trimTrajectory(result.trajectory, start, end);
   assertCameraTrajectoryV1(trajectory);
   const lens = lensRange(trajectory);
-  const pinError = startPinError(trajectory, pin.keyframes[0]!);
+  const pinError = pinStart && pin ? startPinError(trajectory, pin.keyframes[0]!) : null;
 
   writeJson(shot.directorDraft, result.draftCsl);
   writeJson(shot.csl, result.resolvedCsl);
@@ -217,11 +245,20 @@ export async function generateShot(request: ShotRequest) {
   });
   const warnings: string[] = [];
   if (lens && lens.max - lens.min > 0.5) {
-    warnings.push(`lens drifts ${lens.min.toFixed(2)}-${lens.max.toFixed(2)} deg during the shot (source ${pin.fovYDegrees.toFixed(2)}); `
+    warnings.push(`lens drifts ${lens.min.toFixed(2)}-${lens.max.toFixed(2)} deg during the shot`
+      + `${pin ? ` (source ${pin.fovYDegrees.toFixed(2)})` : ""}; `
       + (autoLens ? "check the CSL" : "rerun with --auto-lens to hold it"));
   }
-  if (Math.abs(result.resolvedCsl.totalDuration - shotSeconds) > 0.01) {
-    warnings.push(`the director planned ${result.resolvedCsl.totalDuration} s but ${shotSeconds} s was requested; `
+  // event-triggered actions: where they landed (events are searched from the window start, so inside the shot)
+  const eventStarts: Record<string, number> = {};
+  if (eventActions.length > 0) {
+    for (const timed of resolveActionTimings(result.resolvedCsl.sections, result.resolvedCsl.totalDuration, environment,
+      { eventsNotBefore: start })) {
+      if (eventActions.includes(timed.id)) eventStarts[timed.id] = timed.startTime!;
+    }
+  }
+  if (Math.abs(plannedSeconds - shotSeconds) > 0.01) {
+    warnings.push(`the director planned ${plannedSeconds} s but ${shotSeconds} s was requested; `
       + `TTM renders ${shotSeconds} s, so the end of the plan would be cut or the clip would be too short`);
   }
   if (pinError !== null && pinError > 0.01) warnings.push(`first sample is ${pinError.toFixed(3)} m from the pinned source camera`);
@@ -237,9 +274,9 @@ export async function generateShot(request: ShotRequest) {
     sourceEnvironmentSha256: registry.sourceEnvironmentSha256,
     options: {
       iterations, outputFps, windowStartSeconds: start, windowEndSeconds: end,
-      requestedShotSeconds: shotSeconds, autoLens,
+      requestedShotSeconds: shotSeconds, autoLens, pinStart, planShiftedBySeconds: start, eventActionStartSeconds: eventStarts,
     },
-    sourceCamera: { fovYDegrees: pin.fovYDegrees, sampleTime: pin.sourceTime },
+    sourceCamera: pin ? { fovYDegrees: pin.fovYDegrees, sampleTime: pin.sourceTime } : null,
     lensInjectedActionIds: lensActions,
     lensRangeDegrees: lens,
     startPinErrorMeters: pinError,
@@ -271,6 +308,7 @@ async function main(): Promise<void> {
     ...(number("--iterations") === undefined ? {} : { iterations: number("--iterations")! }),
     ...(number("--output-fps") === undefined ? {} : { outputFps: number("--output-fps")! }),
     autoLens: args.has("--auto-lens"),
+    pinStart: !args.has("--free-start"),
     ...(args.has("--no-net2") || !process.env.NET2_CMD ? {} : { net2Command: process.env.NET2_CMD }),
   });
   const d = result.diagnostics;

@@ -1,5 +1,6 @@
 /**
  * Small, side-effect-free helpers used by `video-prompt.ts` (and unit-tested without any network):
+ *   - shiftToWindow        : move the director's plan (written from t = 0) to the shot window [start, start + length]
  *   - injectLensConstraint : optional `--auto-lens`, hold the source camera's lens during the shot
  *   - trimTrajectory       : keep only the shot window of an optimizer trajectory
  *   - lensRange            : min/max vertical fov of a trajectory (recorded in metadata)
@@ -8,6 +9,45 @@
 import type { CameraDirectionDraft } from "../src/types/dsl";
 import type { UserCameraKeyframe } from "../src/optimizer/types";
 import type { CameraTrajectoryV1 } from "../src/types/trajectory";
+
+export interface WindowShift {
+  draft: CameraDirectionDraft;
+  /** Ids of actions started by a distance/velocity event. An event has no time to shift: it is searched from the
+   *  window start instead (runPromptPipeline windowStart -> solveTimeline eventsNotBefore). */
+  eventTriggeredActionIds: string[];
+}
+
+type AnyTrigger = { type?: string; time?: number; operator?: string; triggers?: AnyTrigger[] };
+
+/**
+ * The director plans a shot of `length` seconds starting at t = 0, but the optimizer and the pinned source camera use
+ * scene time, and the shot window starts at `start`. Without this shift a window that does not start at 0 (a Vista4D
+ * window, a TTM --start) gets its movement over [0, length] of the scene: only its tail overlaps the window, and the
+ * rest of the window is unconstrained, so the camera coasts (it backed away from the subject and the lens drifted).
+ * Every absoluteTime trigger (also inside and/or compounds) moves by `start` and totalDuration becomes start + length.
+ * relativeTime triggers follow their reference action; initCamera follows its section's first action.
+ * Returns a copy; the input draft is not modified.
+ */
+export function shiftToWindow(draft: CameraDirectionDraft, start: number): WindowShift {
+  if (!Number.isFinite(start) || start < 0) throw new Error(`start must be >= 0, got ${start}`);
+  const copy = JSON.parse(JSON.stringify(draft)) as CameraDirectionDraft;
+  const eventTriggeredActionIds: string[] = [];
+  const shift = (trigger: AnyTrigger): boolean => {
+    if (trigger.type === "absoluteTime" && typeof trigger.time === "number") {
+      trigger.time += start;
+      return false;
+    }
+    if (trigger.type === "distance" || trigger.type === "velocity") return true;
+    return (trigger.triggers ?? []).map(shift).some(Boolean);
+  };
+  for (const section of copy.sections) {
+    for (const action of section.actions) {
+      if (shift(action.trigger as AnyTrigger)) eventTriggeredActionIds.push(action.id);
+    }
+  }
+  copy.totalDuration = draft.totalDuration + start;
+  return { draft: copy, eventTriggeredActionIds };
+}
 
 export interface LensInjection {
   draft: CameraDirectionDraft;

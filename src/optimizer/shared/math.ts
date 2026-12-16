@@ -172,6 +172,21 @@ export function cameraUp(rotation: Quat): Vec3 {
   return normalize3(rotate3([0, 1, 0], rotation), [0, 1, 0]);
 }
 
+/**
+ * The camera's heading along the ground: its forward direction with the vertical part removed.
+ * A dolly or a crane's horizontal travel runs on the ground like a track, so a camera tilted
+ * down from high up still moves level instead of climbing along its tilted lens axis.
+ * Looking (almost) straight down, forward has no horizontal part; the image's up direction
+ * then points where the camera is heading.
+ */
+export function groundForward(rotation: Quat): Vec3 {
+  const forward = cameraForward(rotation);
+  const flat: Vec3 = [forward[0], 0, forward[2]];
+  if (Math.hypot(flat[0], flat[2]) > 1e-3) return normalize3(flat, [0, 0, -1]);
+  const up = cameraUp(rotation);
+  return normalize3([up[0], 0, up[2]], [0, 0, -1]);
+}
+
 export function quatFromRotationMatrix(
   m00: number, m01: number, m02: number,
   m10: number, m11: number, m12: number,

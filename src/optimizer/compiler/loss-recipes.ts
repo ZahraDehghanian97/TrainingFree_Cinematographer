@@ -79,7 +79,7 @@ function angleParameters(context: CompileBandContext, degrees: number | undefine
 
 function translationRecipe(
   context: CompileBandContext,
-  axis: "towardSubject" | "cameraRight" | "worldUp" | "cameraForward",
+  axis: "towardSubject" | "cameraRight" | "worldUp" | "cameraForward" | "groundForward",
   sign: number,
   distance: unknown,
 ): PrimitiveDescriptor[] {
@@ -170,10 +170,11 @@ export function descriptorsForLoss(context: CompileBandContext): PrimitiveDescri
     // The centralized quality pass applies only its soft fallback preferences.
     case LossFunctionType.SubjectPresence:
       return [];
+    // A dolly runs on the ground: along the camera's heading, never up or down its tilted lens axis.
     case LossFunctionType.DollyInMovement:
-      return translationRecipe(context, "cameraForward", 1, p.distance);
+      return translationRecipe(context, "groundForward", 1, p.distance);
     case LossFunctionType.DollyOutMovement:
-      return translationRecipe(context, "cameraForward", -1, p.distance);
+      return translationRecipe(context, "groundForward", -1, p.distance);
     case LossFunctionType.TruckLeftMovement:
       return translationRecipe(context, "cameraRight", -1, p.distance);
     case LossFunctionType.TruckRightMovement:
@@ -192,7 +193,7 @@ export function descriptorsForLoss(context: CompileBandContext): PrimitiveDescri
         ...subjects,
       };
       const horizontal = {
-        axis: "cameraForward",
+        axis: "groundForward",
         sign: 1,
         ...distanceParameters(context, p.horizontalDistance),
         ...subjects,

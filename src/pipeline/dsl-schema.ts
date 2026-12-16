@@ -152,6 +152,8 @@ const distanceTriggerSchema = z.strictObject({
   object2: subjectReferenceSchema,
   operator: z.nativeEnum(ComparisonOperator),
   distance: nonNegativeNumberSchema,
+  after: nonEmptyStringSchema.optional(),
+  onset: z.boolean().optional(),
 });
 
 const velocityTriggerSchema = z.strictObject({
@@ -163,6 +165,8 @@ const velocityTriggerSchema = z.strictObject({
     (direction) => direction.x !== 0 || direction.y !== 0 || direction.z !== 0,
     "direction must be a nonzero finite world-space vector",
   ).optional(),
+  after: nonEmptyStringSchema.optional(),
+  onset: z.boolean().optional(),
 }).superRefine((trigger, context) => {
   if (trigger.direction === undefined && trigger.speed < 0) {
     context.addIssue({

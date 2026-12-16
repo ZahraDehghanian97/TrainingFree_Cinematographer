@@ -213,6 +213,9 @@ camera to a guessed starting position, radius, lens, or roll angle. Concurrent
 authored movement can release passive holds through the compound rules below.
 Static's explicit primary holds remain authored intent; an explicit concurrent
 Zoom releases its lens hold while retaining its position and orientation holds.
+Dolly and the horizontal part of Crane run along the ground (`groundForward`: the camera's
+heading with its vertical part removed), like a track, so a camera tilted down from high up
+does not climb or sink while it dollies. Truck stays on `cameraRight`, Pedestal on `worldUp`.
 
 For an omitted movement amount, translation, angle, and zoom objectives use
 one-sided minimum-progress penalties. They penalize a move that collapses to no
