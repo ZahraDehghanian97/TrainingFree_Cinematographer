@@ -154,6 +154,11 @@ export function optimizeCameraTrajectory(input: CameraOptimizerInput): CameraOpt
       initialLoss: solved.initialLoss,
       finalLoss: finalEvaluation.total,
       seedCandidateCount: selectedSeed.evaluatedCandidateCount,
+      ...(selectedSeed.seedDump ? { seedDump: selectedSeed.seedDump } : {}),
+      ...(() => {
+        const allowances = evaluator.pinnedFramingAllowances();
+        return allowances.length > 0 ? { pinnedFramingAllowances: allowances } : {};
+      })(),
       seedImprovementPercent: improvementPercent(selectedSeed.baselineLoss, solved.initialLoss),
       refinementImprovementPercent: improvementPercent(solved.initialLoss, finalEvaluation.total),
       totalImprovementPercent: improvementPercent(selectedSeed.baselineLoss, finalEvaluation.total),

@@ -6,6 +6,7 @@ import { DEFAULT_OPTIONS } from "../config/defaults";
 import type { CompositionWindow } from "../compiler/subject-quality";
 import {
   aabbCorners,
+  angularFrameOverflow,
   projectWorldBox,
   projectWorldPoint,
 } from "../scene/projection";
@@ -22,6 +23,7 @@ import {
 import {
   add3,
   cameraForward,
+  groundForward,
   cameraRight,
   cameraUp,
   clamp,
@@ -65,6 +67,7 @@ import { createSpiralPacing } from "../shared/spiral-pacing";
 import { applyOpticalZoom, fovDegreesToLogFocal, interpolateFovLogFocal } from "../shared/lens";
 import { motionTransitionScale } from "../shared/motion-transitions";
 import { createCameraPositionCurve } from "../trajectory";
+import { pinnedStartPose } from "../shared/keyframes";
 import { CURVE_QUADRATURE, positionChordDeviationBound, samplePositionSegment,
   type CameraPositionCurve, type PositionJet, type PositionSegment } from "../trajectory/position-curve";
 import { minimumAngularProgress, minimumTranslationProgress } from "../shared/movement-preferences";
@@ -179,6 +182,12 @@ function quaternionAngularVelocity(from: Quat, to: Quat, dt: number): Vec3 {
   );
 }
 
+interface FallbackFramingParts {
+  center: number;
+  bounds: number;
+  coverage: number;
+}
+
 export class ObjectiveEvaluator {
   private readonly spiralClocks = new Map<string, ReturnType<typeof createSpiralPacing>>();
   private readonly subjectCache = new Map<string, SubjectAggregate | undefined>();
@@ -195,6 +204,13 @@ export class ObjectiveEvaluator {
   private positionSignature: number[] = [];
   private readonly positionResidualCache = new Map<string, WeightedResidual[]>();
   private readonly quadratureJets = new Map<PositionSegment, Map<number, PositionJet>>();
+  /**
+   * The pinned start pose: the earliest hard keyframe that fixes both position and rotation. Its framing is
+   * what the shot was given, so fallback framing (subjectVisibility, subjectScaleFloor) only charges for
+   * framing worse than this pose's (see pinnedFramingAllowance). Undefined for a free start.
+   */
+  private readonly pinnedPose?: { index: number; state: CameraStateSample };
+  private readonly framingAllowanceCache = new Map<string, FallbackFramingParts>();
 
   /** Lens/rotation searches share exactly the same physical path and safety checks. */
   private preparePositionGeometry(states: readonly CameraStateSample[]): void {
@@ -241,6 +257,7 @@ export class ObjectiveEvaluator {
         .map((keyframe) => keyframe.time),
     ];
     this.cutTimes = cutTimes;
+    this.pinnedPose = pinnedStartPose(input, times);
     this.collisionBoundaries = collisionBoundaryTimes(input, plan);
     this.collisionExemptions = plan.primitives.filter((primitive) =>
       (primitive.type === "relativeOffsetHold" && primitive.sourceType === LossFunctionType.Static)
@@ -336,6 +353,73 @@ export class ObjectiveEvaluator {
     );
   }
 
+  /**
+   * Raw fallback-framing misses of one subject from one camera state, before weights or windows:
+   * center = the subject's center outside the frame (angle / pi), bounds = its box overflowing the frame
+   * (crop), coverage = how far its height falls short of the minimum coverage.
+   */
+  private fallbackFramingParts(
+    primitive: PrimitiveLoss,
+    subject: SubjectAggregate,
+    state: CameraStateSample,
+  ): FallbackFramingParts {
+    const bounds = projectWorldBox(subject.box, state.position, state.rotation, state.fovYDegrees, this.options.aspectRatio, this.options.nearPlane);
+    const minimum = typeof primitive.parameters.minimumCoverage === "number"
+      ? primitive.parameters.minimumCoverage : DEFAULT_OPTIONS.minimumSubjectCoverage;
+    // Frustum inequalities have a flat zero region inside the frame. Angular
+    // coordinates also provide recovery when projection is behind the camera.
+    const relative = sub3(subject.center, state.position);
+    const local = rotate3(relative, conjugateQuat(state.rotation));
+    const depth = -local[2];
+    const halfY = state.fovYDegrees * Math.PI / 360;
+    const halfX = Math.atan(Math.tan(halfY) * this.options.aspectRatio);
+    const center = Math.max(
+      0,
+      (Math.abs(Math.atan2(local[0], depth)) - halfX) / Math.PI,
+      (Math.abs(Math.atan2(local[1], depth)) - halfY) / Math.PI,
+      (this.options.nearPlane - depth) / Math.max(this.options.nearPlane, length3(relative)),
+    );
+    const forward = cameraForward(state.rotation);
+    const minimumDepth = Math.min(...aabbCorners(subject.box).map((corner) =>
+      dot3(sub3(corner, state.position), forward),
+    ));
+    const nearMiss = Math.max(0, this.options.nearPlane - minimumDepth)
+      / Math.max(this.options.nearPlane, length3(subject.box.size));
+    const overflow = bounds.behindCamera ? nearMiss : Math.max(0,
+      -bounds.minX, bounds.maxX - 1, -bounds.minY, bounds.maxY - 1,
+    );
+    return { center, bounds: overflow, coverage: Math.max(0, minimum - bounds.height) };
+  }
+
+  /**
+   * Fallback framing at the pinned start pose. A pinned start is framing the shot was given (E.T.'s first
+   * camera, a user's keyframe), so subjectVisibility / subjectScaleFloor charge only for framing worse than
+   * it: otherwise a start that already crops the head is penalized at its own first frame, and the cheapest
+   * way out is to travel metres away. Constant for the whole shot. Zero for a free start, so free starts and
+   * every pin that already frames the subject plan exactly as before. Explicit framing (shot size, screen
+   * position, keep in frame) is a request and gets no allowance.
+   */
+  private pinnedFramingAllowance(primitive: PrimitiveLoss): FallbackFramingParts {
+    const none = { center: 0, bounds: 0, coverage: 0 };
+    if (!this.pinnedPose) return none;
+    let allowance = this.framingAllowanceCache.get(primitive.id);
+    if (!allowance) {
+      const subject = this.subject(primitive, this.pinnedPose.index);
+      allowance = subject ? this.fallbackFramingParts(primitive, subject, this.pinnedPose.state) : none;
+      this.framingAllowanceCache.set(primitive.id, allowance);
+    }
+    return allowance;
+  }
+
+  /** Allowances in effect, for diagnostics (empty for a free start or when the pin frames every subject). */
+  public pinnedFramingAllowances(): Array<{ primitiveId: string; type: string } & FallbackFramingParts> {
+    if (!this.pinnedPose) return [];
+    return this.plan.primitives
+      .filter((primitive) => primitive.type === "subjectVisibility" || primitive.type === "subjectScaleFloor")
+      .map((primitive) => ({ primitiveId: primitive.id, type: primitive.type, ...this.pinnedFramingAllowance(primitive) }))
+      .filter((entry) => (entry.type === "subjectScaleFloor" ? entry.coverage : entry.center + entry.bounds) > 0);
+  }
+
   private subject(primitive: PrimitiveLoss, index: number): SubjectAggregate | undefined {
     const subjectIds = subjectIdsFromParameters(primitive.parameters);
     if (subjectIds.length === 0) return undefined;
@@ -418,6 +502,7 @@ export class ObjectiveEvaluator {
       case "worldUp": return [0, 1, 0];
       case "cameraRight": return cameraRight(states[firstIndex]!.rotation);
       case "cameraForward": return cameraForward(states[firstIndex]!.rotation);
+      case "groundForward": return groundForward(states[firstIndex]!.rotation);
       case "towardSubject": {
         const subject = this.subject(primitive, index);
         return subject
@@ -439,6 +524,8 @@ export class ObjectiveEvaluator {
       states[currentIndex]!.position,
       states[previousIndex]!.position,
     );
+    // A world-measured dolly keeps its subject for framing and the floor, not as its reference.
+    if (primitive.parameters.progressFrame === "world") return cameraDelta;
     const previousSubject = this.subject(primitive, previousIndex);
     const currentSubject = this.subject(primitive, currentIndex);
     return previousSubject && currentSubject
@@ -454,6 +541,7 @@ export class ObjectiveEvaluator {
     states: readonly CameraStateSample[],
   ): Vec3 {
     const cameraDelta = sub3(states[currentIndex]!.position, states[firstIndex]!.position);
+    if (primitive.parameters.progressFrame === "world") return cameraDelta;
     const firstSubject = this.subject(primitive, firstIndex);
     const currentSubject = this.subject(primitive, currentIndex);
     return firstSubject && currentSubject
@@ -469,7 +557,9 @@ export class ObjectiveEvaluator {
     const active = this.plan.primitives.filter((primitive) =>
       primitive.startTime <= midpoint + 1e-9
       && primitive.endTime >= midpoint - 1e-9
-      && subjectIdsFromParameters(primitive.parameters).length > 0,
+      && subjectIdsFromParameters(primitive.parameters).length > 0
+      // A world-measured dolly gives the regularizers no moving frame: its steps are the camera's own.
+      && primitive.parameters.progressFrame !== "world",
     );
     return active.find((primitive) => primitive.type === "relativeOffsetHold")
       ?? active.find((primitive) =>
@@ -558,7 +648,7 @@ export class ObjectiveEvaluator {
         ? primitive.parameters.leadAmount : 0;
       const delay = typeof primitive.parameters.followDelay === "number"
         ? Math.max(0, primitive.parameters.followDelay) : 0;
-      return JSON.stringify([subjectIds, lead - delay,
+      return JSON.stringify([subjectIds, primitive.parameters.progressFrame ?? null, lead - delay,
         primitive.parameters.subjectTimeProfile === true ? [
           primitive.parameters.subjectMotionStartTime ?? primitive.parameters.motionStartTime,
           primitive.parameters.subjectMotionEndTime ?? primitive.parameters.motionEndTime,
@@ -1099,45 +1189,22 @@ export class ObjectiveEvaluator {
       }
       case "subjectVisibility":
       case "subjectScaleFloor": {
+        const allowance = this.pinnedFramingAllowance(primitive);
         return indices.flatMap((index) => {
           const subject = this.subject(primitive, index);
           if (!subject) return [];
           const state = states[index]!;
           const time = this.times[index]!;
           const preference = 1 - compositionWindowWeight(primitive.parameters.suppressionWindows, time);
-          const bounds = projectWorldBox(subject.box, state.position, state.rotation, state.fovYDegrees, this.options.aspectRatio, this.options.nearPlane);
+          const parts = this.fallbackFramingParts(primitive, subject, state);
           if (primitive.type === "subjectScaleFloor") {
-            const minimum = typeof primitive.parameters.minimumCoverage === "number"
-              ? primitive.parameters.minimumCoverage : DEFAULT_OPTIONS.minimumSubjectCoverage;
-            const residual = weighted(index, Math.max(0, minimum - bounds.height));
+            const residual = weighted(index, Math.max(0, parts.coverage - allowance.coverage));
             residual.sampleWeight *= preference;
             return [residual];
           }
-          // Frustum inequalities have a flat zero region inside the frame. Angular
-          // coordinates also provide recovery when projection is behind the camera.
-          const relative = sub3(subject.center, state.position);
-          const local = rotate3(relative, conjugateQuat(state.rotation));
-          const depth = -local[2];
-          const halfY = state.fovYDegrees * Math.PI / 360;
-          const halfX = Math.atan(Math.tan(halfY) * this.options.aspectRatio);
-          const directionMiss = Math.max(
-            0,
-            (Math.abs(Math.atan2(local[0], depth)) - halfX) / Math.PI,
-            (Math.abs(Math.atan2(local[1], depth)) - halfY) / Math.PI,
-            (this.options.nearPlane - depth) / Math.max(this.options.nearPlane, length3(relative)),
-          );
           const cropPreference = 1 - compositionWindowWeight(primitive.parameters.cropWindows, time);
-          const forward = cameraForward(state.rotation);
-          const minimumDepth = Math.min(...aabbCorners(subject.box).map((corner) =>
-            dot3(sub3(corner, state.position), forward),
-          ));
-          const nearMiss = Math.max(0, this.options.nearPlane - minimumDepth)
-            / Math.max(this.options.nearPlane, length3(subject.box.size));
-          const overflow = bounds.behindCamera ? nearMiss : Math.max(0,
-            -bounds.minX, bounds.maxX - 1, -bounds.minY, bounds.maxY - 1,
-          );
-          const centerResidual = weighted(index, directionMiss, { family: "center" });
-          const boundsResidual = weighted(index, overflow, { family: "bounds" });
+          const centerResidual = weighted(index, Math.max(0, parts.center - allowance.center), { family: "center" });
+          const boundsResidual = weighted(index, Math.max(0, parts.bounds - allowance.bounds), { family: "bounds" });
           centerResidual.sampleWeight *= preference;
           boundsResidual.sampleWeight *= preference * cropPreference;
           return [centerResidual, boundsResidual];
@@ -1175,24 +1242,17 @@ export class ObjectiveEvaluator {
         });
       }
       case "bboxInFrame": {
+        // Out of frame measured as an angle (scene/projection.ts angularFrameOverflow): finite, and growing from
+        // "a little too big" through "beside" to "behind", so passing a subject never beats stopping in front of it.
         return indices.flatMap((index) => {
           const subject = this.subject(primitive, index);
           if (!subject) return [];
-          const bounds = projectWorldBox(
+          return [weighted(index, angularFrameOverflow(
             subject.box,
             states[index]!.position,
             states[index]!.rotation,
             states[index]!.fovYDegrees,
             this.options.aspectRatio,
-            this.options.nearPlane,
-          );
-          return [weighted(index, Math.max(
-            0,
-            -bounds.minX,
-            bounds.maxX - 1,
-            -bounds.minY,
-            bounds.maxY - 1,
-            bounds.behindCamera ? 1 : 0,
           ))];
         });
       }
@@ -1618,7 +1678,11 @@ export class ObjectiveEvaluator {
   }
 
   /** Worst enabled collision/ground clearance violation, measured in meters. */
-  public safetyViolation(states: readonly CameraStateSample[]): number {
+  /**
+   * Largest clearance violation (m). With atTimes, only at those sample times: e.g. the hard-pinned samples, whose
+   * violation no path can avoid (initialization/search.ts uses it to tell avoidable collisions from pinned ones).
+   */
+  public safetyViolation(states: readonly CameraStateSample[], atTimes?: readonly number[]): number {
     if (!this.finiteStates(states)) return Infinity;
     this.preparePositionGeometry(states);
     let maximum = 0;
@@ -1626,6 +1690,7 @@ export class ObjectiveEvaluator {
       if (primitive.type !== "collisionClearance" && primitive.type !== "groundClearance") continue;
       if (primitive.weight <= 0) continue;
       for (const residual of this.cachedResiduals(primitive, states)) {
+        if (atTimes && !atTimes.some((time) => Math.abs(time - residual.time) <= 1e-8)) continue;
         if (!Number.isFinite(residual.value)) return Infinity;
         if (residual.sampleWeight > 0) maximum = Math.max(maximum, residual.value);
       }

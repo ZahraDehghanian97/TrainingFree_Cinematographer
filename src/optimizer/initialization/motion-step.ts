@@ -3,12 +3,15 @@ import {
   add3,
   applyCameraYawPitchRoll,
   cameraForward,
+  groundForward,
   cameraRight,
   clamp,
+  conjugateQuat,
   length3,
   lookAtQuaternion,
   multiplyQuat,
   normalize3,
+  normalizeQuat,
   quatFromAxisAngle,
   rotateAroundAxis,
   scale3,
@@ -20,6 +23,7 @@ import {
 import { motionProgress, motionProgressDelta } from "../shared/motion-profiles";
 import { applyOpticalZoom, interpolateFovLogFocal } from "../shared/lens";
 import { pointEasingWeight } from "../shared/time";
+import { pinnedStartPose } from "../shared/keyframes";
 import {
   isPrimitiveActiveAt,
   samplePrimitiveSubject,
@@ -77,7 +81,9 @@ function subjectMotionPrimitive(
     && primitive.parameters.mode === "orbit"
     && hasSubject(primitive),
   ) ?? active.find((primitive) =>
-    primitive.type === "totalProgressTarget" && hasSubject(primitive),
+    // A world-measured dolly does not carry the camera along with its subject in the seed either.
+    primitive.type === "totalProgressTarget" && hasSubject(primitive)
+    && primitive.parameters.progressFrame !== "world",
   ) ?? active.find((primitive) =>
     primitive.type === "velocityMatch" && hasSubject(primitive),
   );
@@ -238,7 +244,9 @@ function translationAxis(
       if (cached) return cached;
       const axis = primitive.parameters.axis === "cameraRight"
         ? cameraRight(previous.rotation)
-        : cameraForward(previous.rotation);
+        : primitive.parameters.axis === "groundForward"
+          ? groundForward(previous.rotation)
+          : cameraForward(previous.rotation);
       fixedAxes.set(axisKey, axis);
       return axis;
     }
@@ -571,6 +579,19 @@ function compositionOrientationTarget(
     || typeof rawScreenTarget[0] !== "number"
     || typeof rawScreenTarget[1] !== "number"
   ) {
+    // Fallback framing with a pinned start keeps the pinned frame's aim relative to the subject (the
+    // objective accepts the pinned framing: solver/objective.ts pinnedFramingAllowance) and turns with the
+    // subject's direction from there. Snapping to the subject's center instead put a jump of tens of degrees
+    // into every seed after a pin aimed off it; its angular-acceleration cost then decided how far each move
+    // should go, and the bigger seed sizes won (E.T. LVbk: a 4 m truck in under a second).
+    const pin = isFallback ? pinnedStartPose(input) : undefined;
+    if (pin) {
+      const pinTarget = samplePrimitiveSubject(input, subjectComposition, pin.state.time);
+      if (pinTarget) {
+        const offset = multiplyQuat(conjugateQuat(lookAtQuaternion(pin.state.position, pinTarget.center)), pin.state.rotation);
+        return { primitive: composition, rotation: normalizeQuat(multiplyQuat(lookAtQuaternion(state.position, target.center), offset)) };
+      }
+    }
     return { primitive: composition, rotation: lookAtQuaternion(state.position, target.center) };
   }
 

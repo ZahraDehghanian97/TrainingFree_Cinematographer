@@ -242,6 +242,14 @@ export interface OptimizerDiagnostics {
   finalLoss: number;
   /** Number of seed candidates evaluated, including the baseline. */
   seedCandidateCount: number;
+  /** Only with TFC_SEED_DUMP set (initialization/search.ts): the search's best, shortest and chosen seeds. */
+  seedDump?: import("./initialization/search").SeedDump;
+  /**
+   * Fallback framing allowed by the pinned start pose (solver/objective.ts pinnedFramingAllowance): per
+   * subjectVisibility / subjectScaleFloor term, the misses the pinned frame already has. Absent for a free
+   * start or when the pin frames every subject.
+   */
+  pinnedFramingAllowances?: Array<{ primitiveId: string; type: string; center: number; bounds: number; coverage: number }>;
   /** Stage improvements are percentages; null for non-finite or negligible (<1e-12) starting loss. */
   seedImprovementPercent: number | null;
   refinementImprovementPercent: number | null;

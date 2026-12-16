@@ -1,4 +1,6 @@
 import { lookAtQuaternion, normalizeQuat } from "./math";
+import { DEFAULT_OPTIONS } from "../config/defaults";
+import type { Quat, Vec3 } from "../../types/environment";
 import type {
   CameraOptimizerInput,
   CameraStateSample,
@@ -100,4 +102,33 @@ export function withKeyframeCuts(input: CameraOptimizerInput): CameraOptimizerIn
         .sort((a, b) => a - b),
     },
   };
+}
+
+/**
+ * The earliest hard keyframe time whose keyframes fix both position and rotation, as a full camera state
+ * (lens from the keyframe, else the initial lens). Undefined when there is none, or when a grid is given
+ * and the pin's time is not on it.
+ */
+export function pinnedStartPose(
+  input: CameraOptimizerInput,
+  times?: readonly number[],
+): { index: number; state: CameraStateSample } | undefined {
+  const hard = (input.userKeyframes ?? []).filter((keyframe) => (keyframe.mode ?? "hard") === "hard");
+  const pinTimes = [...new Set(hard.map((keyframe) => keyframe.time))].sort((a, b) => a - b);
+  for (const time of pinTimes) {
+    const group = hard.filter((keyframe) => Math.abs(keyframe.time - time) <= 1e-8);
+    if (!group.some((keyframe) => keyframe.position) || !group.some((keyframe) => keyframe.rotation || keyframe.lookAt)) continue;
+    // index: the pin's sample on the given grid (-1 when no grid is given).
+    const index = times ? times.findIndex((value) => Math.abs(value - time) <= 1e-7) : -1;
+    if (times && index < 0) return undefined;
+    const state = {
+      time,
+      position: [0, 0, 0] as Vec3,
+      rotation: [0, 0, 0, 1] as Quat,
+      fovYDegrees: input.options?.initialFovYDegrees ?? DEFAULT_OPTIONS.initialFovYDegrees,
+    } as CameraStateSample;
+    applyHardKeyframesToState(state, group);
+    return { index, state };
+  }
+  return undefined;
 }
