@@ -1,6 +1,6 @@
 import type { Vec3 } from "../../types/environment";
 import { samplePrimitiveSubject } from "../scene/primitive-context";
-import { add3, cameraForward, cameraRight, dot3, normalize3, scale3, sub3, signedAngleAround } from "../shared/math";
+import { add3, cameraForward, cameraRight, dot3, groundForward, normalize3, scale3, sub3, signedAngleAround } from "../shared/math";
 import { motionProgress } from "../shared/motion-profiles";
 import { createSpiralPacing } from "../shared/spiral-pacing";
 import { applyOpticalZoom, interpolateFovLogFocal } from "../shared/lens";
@@ -61,7 +61,12 @@ export function createMotionManifold(
       const first = nearest(Math.max(start, shotStart));
       const last = times.reduce((best, time, i) => time >= times[first]! - 1e-9 && time <= end + 1e-9
         && (shotEnd === undefined || time < shotEnd - 1e-9) ? i : best, first);
-      const centers = times.map(time => samplePrimitiveSubject(input, p, time)?.center);
+      // A world-measured dolly (compiler/dolly-frame.ts) keeps its rig in the world: projecting it relative to its
+      // subject carried the camera along with a walking character on every decode, against the world-frame drift
+      // and progress terms of the objective (a pull-out beside a character who walks right also trucked right).
+      const centers = p.parameters.progressFrame === "world"
+        ? times.map((): Vec3 | undefined => undefined)
+        : times.map(time => samplePrimitiveSubject(input, p, time)?.center);
       // A tripod/mounted hold starting at an explicit numeric camera pose
       // inherits that authored direction. Allowing its free origin to rotate
       // would also rotate the axis of a subsequent camera-forward dolly.
@@ -125,8 +130,9 @@ export function createMotionManifold(
         }, 0) / remainingProgress : undefined;
       const axis = params.axis === "worldUp" ? [0, 1, 0] as Vec3
         : params.axis === "cameraRight" ? cameraRight(origin.rotation)
-          : params.axis === "towardSubject" && center ? normalize3(sub3(center, origin.position))
-            : cameraForward(origin.rotation);
+          : params.axis === "groundForward" ? groundForward(origin.rotation)
+            : params.axis === "towardSubject" && center ? normalize3(sub3(center, origin.position))
+              : cameraForward(origin.rotation);
       const startFov = states[first]!.fovYDegrees;
       const factor = params.fullFactor ?? params.factor;
       const endFov = typeof factor === "number" ? applyOpticalZoom(startFov, factor, params.direction === "in" ? "in" : "out")
@@ -261,8 +267,9 @@ export function createMotionManifold(
         const center = centers[reference];
         const axis = p.parameters.axis === "worldUp" ? [0, 1, 0] as Vec3
           : p.parameters.axis === "cameraRight" ? cameraRight(origin.rotation)
-            : p.parameters.axis === "towardSubject" && center ? normalize3(sub3(center, origin.position))
-              : cameraForward(origin.rotation);
+            : p.parameters.axis === "groundForward" ? groundForward(origin.rotation)
+              : p.parameters.axis === "towardSubject" && center ? normalize3(sub3(center, origin.position))
+                : cameraForward(origin.rotation);
         indices.forEach((i, local) => {
           const camera = base.sample(times[i]!), subject = referenceJets[local]!;
           const derivative = (channel: "velocity" | "acceleration"): Vec3 => {
