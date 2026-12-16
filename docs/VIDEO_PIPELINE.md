@@ -19,7 +19,7 @@ Time-to-Move (TTM, Wan 2.2).
         ▼
 ┌───────────────────────── PART 2  shot.sh  (once per camera request) ───────────────────────┐
 │ llm-trajectory ─► ttm-prompt ─► ttm-inputs ─► ttm-generate                                  │
-│ director + optimizer text for   re-rendered   Wan 2.2 render (~70 min,                      │
+│ director + optimizer text for   re-rendered   Wan 2.2 render (1-2 h,                        │
 │ → trajectory.json the video     guide video   waits for a free GPU)                         │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -44,7 +44,7 @@ nohup python3 scripts/scene/build_scene.py --scene my-clip \
   --video /path/film.mp4 --start 12 --seconds 5.5 \
   --prompt "the camera orbits the man" > /media/external20/arian_fathi/work/scenes/my-clip.log 2>&1 &
 
-# Part 2 - a shot (about 70 min of GPU)
+# Part 2 - a shot (1-2 h of GPU)
 NET2_CMD= SHOT=s1 bash scripts/ttm/shot.sh my-clip "Slowly orbit the man to his right." --auto-lens
 ```
 
@@ -91,8 +91,21 @@ video/<scene>/                           registered scene (small files, in the r
    program), `NET2_WAIT_SECONDS` (default 90), `AI_GATEWAY_BASE_URL`, `TTM_ROOT`.
 3. **`package.json`** must contain the scripts `video:register` and `video:prompt`
    (`"video:prompt": "ts-node ./scripts/video-prompt.ts"`).
-4. **`machine.json`** - everything that belongs to the computer rather than to a scene. Create it from a working pipeline
-   config, or copy a colleague's and change `work_root`:
+   **What each pipeline needs.** Vista4D shots (single and long) build their scenes from Pi3X and no longer use
+   SpaTracker, the separate SAM 3 run or the VLM; only TTM still does.
+
+   | Pipeline | Scripts | Needs |
+   |---|---|---|
+   | Vista4D single shots | `new_clip.py`, `run_vista4d_shot.py` | the Vista4D install (`$VISTA4D_ROOT`: its venv with `cv2`, `scipy`, `OpenEXR`; `tools/run_pianist.py`; `models/Pi3X`), `machine.json` with `work_root` only |
+   | Vista4D long shots | `new_clip.py --long`, `merge_windows.py`, `run_long_shot.py` | the above + Morteza's long-video tools (`longvideo/tools/stable_v3`), his runtime repo; write access to `longvideo/runs/` only for new clips |
+   | TTM | `scripts/ttm/`, `build_scene.py` | every `machine.json` key below (SpaTracker, SAM 2/3, handoff), the TTM root and its Wan model, the internet (VLM) |
+
+   On the shared server: after `source $VISTA4D_ROOT/env.sh`, set `TMPDIR` to a folder of your own (`env.sh` points it
+   at Morteza's).
+
+4. **`machine.json`** - everything that belongs to the computer rather than to a scene. For Vista4D only, it can be just
+   `{"work_root": "<your heavy-outputs folder>"}`. For TTM, create it from a working pipeline config, or copy a
+   colleague's and change `work_root`:
    ```bash
    python3 scripts/scene/build_scene.py --init-machine-from <working config.json> \
      --handoff <spatracker_handoff dir> --work-root <heavy outputs dir> --machine machine.json
@@ -104,7 +117,8 @@ video/<scene>/                           registered scene (small files, in the r
    `tracker_memory_gb`, `sam_memory_gb`, `max_walls`, `handoff` (the supervisor's `spatracker_handoff_*` folder),
    `work_root`.
 5. **Check everything:** `python3 scripts/scene/check_setup.py --run-tests` - every file we delivered (by hash), the
-   tools, every path in `machine.json`, the TTM install, and the tests. Fix any `[FAIL]` line.
+   tools, the temp folder, and per pipeline its install and tests. `--path vista4d`, `--path long` or `--path ttm`
+   checks only what that pipeline needs (a Vista4D-only machine passes without any SpaTracker path). Fix any `[FAIL]`.
 
 ---
 
@@ -137,6 +151,8 @@ worked; the driver warns above 240).
 - GPU: before the pipeline it waits until the largest stage cap is free (`--gpu-wait-mib` to override, `--wait-hours`
   limit). After a CUDA out-of-memory failure it waits again and resumes (`--retries`, default 2). Any other error stops.
 - `--review` stops after *subjects* (exit 3) so you can read or edit `subjects.json`; run again without it to continue.
+- `--frames N` cuts exactly N frames from `--start` instead of `--seconds` (49 for a Vista4D scene: see
+  `scripts/vista4d/README.md`, "A new clip").
 - `--meters-per-unit F` overrides the estimate; `--description "..."` overrides the VLM's scene description;
   `--dry-run` prints the plan only.
 
@@ -186,8 +202,19 @@ bash scripts/ttm/shot.sh <scene> "<camera request>" [--auto-lens] [other run_vid
 | **llm-trajectory** | `npm run video:prompt`: the director LLM turns your sentence into a camera plan (CSL), grounded to the scene's subjects, a timeline, and the **optimizer** produces `trajectory.json` (91 samples), pinned to start exactly at the real source camera. `--auto-lens` holds the source field of view. |
 | **ttm-prompt** | `make_ttm_prompt.py` writes the text prompt from the scene description, `subjectRef` and the plan. |
 | **ttm-inputs** | `prepare_optimizer_view.py` re-renders the source video along the new camera (RGB-D reprojection) into `first_frame.png`, `motion_signal.mp4`, `mask.mp4`; prints the **valid-pixel fraction per frame**. It aborts rather than guess if frame 0 does not coincide with the source camera, if the zero-motion re-render does not reproduce the source frame (error ≤ 1), or if the trajectory has cuts. |
-| **ttm-generate** | the supervisor's `run_pianist_experiment.py` (Wan 2.2 I2V) renders exactly 81 frames (5 s at 16 fps). It queues until a GPU has `--gpu-wait-mib` free (default 40960). About 70 min. |
+| **ttm-generate** | the supervisor's `run_pianist_experiment.py` (Wan 2.2 I2V) renders exactly 81 frames (5 s at 16 fps). It queues until a GPU has `--gpu-wait-mib` free (default 40960). 48 denoising steps: about 70 min on a quiet GPU, about 2 h on the shared one (152 s/step measured); the step counter is in the experiment's `ttm.log`. |
 
+- **Vista4D scenes are built from Pi3X** (`scripts/scene/pi3_scene.py`, called by `scripts/vista4d/new_clip.py`): the
+  scene comes from Vista4D's own reconstruction (cameras, depth, person masks), not from SpaTracker, so planning and
+  rendering share one world. The SpaTracker pipeline (`build_scene.py`) stays for TTM scenes. See
+  `scripts/vista4d/README.md`.
+- **Shot window** (`video:prompt --start S --shot-seconds L`): the director plans the shot from 0; its plan is moved to
+  scene time `[S, S + L]` before the optimizer (`shiftToWindow`: every absolute time + S). Distance/velocity event
+  triggers are searched from S, so "when he stops" is the first stop inside the shot (a condition already true at S
+  fires at S), and the scene's authored events are given to the director in shot time (outside the window dropped,
+  overlapping ones clamped). A window from 0 behaves as before. `optimize-video-environment.ts --start S` searches events
+  from S too (a hand-written CSL is already in scene time). Event-triggered actions' resolved starts are recorded in
+  `metadata.json` (`options.eventActionStartSeconds`).
 - Shot name: `SHOT=<name>`; otherwise `p-MMDD-HHMMSS`. Shots are never overwritten.
 - Runs in the background and logs to `logs/<scene>-<shot>.log`; `FOREGROUND=1` stays attached.
 - **Inspect first, render later:** `--skip-ttm` stops after the inputs (check `contact_sheet.png`, `manifest.json`,

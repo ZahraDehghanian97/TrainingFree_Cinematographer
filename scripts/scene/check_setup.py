@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
 """Is this machine ready to build scenes and make shots?  Read-only: it changes nothing and runs no model.
 
-    python3 scripts/scene/check_setup.py [--machine machine.json] [--run-tests]
+    python3 scripts/scene/check_setup.py [--path vista4d|long|ttm|all] [--machine machine.json] [--run-tests]
 
-Four groups of checks, each line is  [ OK ] / [WARN] / [FAIL]:
-  1. repo files   every file we delivered is present and byte-identical to the delivered version (sha256 from
-                  scripts/scene/install_manifest.json). "DIFFERENT" means an older copy, an edited copy, or a copy damaged
-                  in transfer - re-copy it from the delivery. package.json is checked for the npm scripts instead (you edit it).
-  2. tools        python numpy, ffmpeg/ffprobe, node/npm, ts-node, nvidia-smi, the AI Gateway key in .env (never printed), NET2_CMD.
-  3. machine      every path in machine.json exists (python, weights, sam3 source + checkpoint, handoff folder, work folder).
-  4. TTM          the TTM root, its python, the two tool scripts and the Wan model folder.
---run-tests also runs the python unit tests of scripts/scene and scripts/ttm and `npm run test:node`.
-Exit code 0 when nothing FAILED (warnings are allowed), 1 otherwise.
+The pipelines need different things, and --path checks only what the chosen ones use (default: all):
+
+  path      what it is                                           needs
+  vista4d   single shots: new_clip.py (Pi3X scene), run_vista4d_shot.py
+                                                                 Vista4D install (its venv with cv2, scipy, OpenEXR;
+                                                                 tools/run_pianist.py; the Pi3X model), machine.json
+                                                                 work_root only
+  long      10 s shots: new_clip.py --long, merge_windows.py, run_long_shot.py
+                                                                 everything of vista4d + Morteza's long-video tools
+                                                                 (preprocess/, runner/, preprocess_driver.py), his
+                                                                 runtime repo; write access to longvideo/runs/ for NEW
+                                                                 clips (a warning: existing runs work without it)
+  ttm       TTM shots: scripts/ttm (SpaTracker + SAM 3 scene builder, VLM)
+                                                                 every machine.json path (SpaTracker/SAM weights and
+                                                                 sources, handoff, work_root), the TTM root and its Wan
+                                                                 model. Only TTM still uses SpaTracker, the separate
+                                                                 SAM 3 run and the VLM: Vista4D shots do not.
+
+Always checked: repo files (every delivered file present and byte-identical, from install_manifest.json; package.json
+for the npm scripts), node/npm/ts-node, ffmpeg, the AI Gateway key in .env (never printed), NET2_CMD, nvidia-smi, and
+that the temp folder is not inside someone else's folder (Morteza's env.sh points TMPDIR at his).
+Each line is [ OK ] / [WARN] / [FAIL]. --run-tests also runs the unit tests of the chosen paths (with the Vista4D
+python for vista4d/long). Exit code 0 when nothing FAILED (warnings are allowed), 1 otherwise.
 """
 from __future__ import annotations
 
@@ -31,6 +45,9 @@ REPO = HERE.parents[1]
 REQUIRED_NPM_SCRIPTS = ("video:register", "video:prompt", "test:node")
 MACHINE_PATHS = ("python", "frontend_weights", "tracker_weights", "sam2_source", "sam2_checkpoint", "sam3_source",
                  "sam3_checkpoint", "extra_site_packages", "handoff", "work_root")
+PATHS = ("vista4d", "long", "ttm")
+DEFAULT_VISTA4D_ROOT = "/media/external20/morteza_abolghasemi/vista4d"
+PERSONAL_ROOT = "/media/external20"          # each user has a folder under it
 
 
 class Report:
@@ -58,17 +75,19 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def check_files(report: Report, repo: Path, manifest_path: Path) -> None:
+def check_files(report: Report, repo: Path, manifest_path: Path, paths=PATHS) -> None:
+    """A file of a pipeline that is not being checked (scripts/ttm/ when TTM is not chosen) only warns."""
     print("\n-- repo files")
     manifest = json.loads(manifest_path.read_text())["files"]
     bad = 0
     for relative, expected in sorted(manifest.items()):
         path = repo / relative
+        flag = report.fail if "ttm" in paths or not relative.startswith("scripts/ttm/") else report.warn
         if not path.is_file():
-            report.fail(f"MISSING    {relative}")
+            flag(f"MISSING    {relative}")
             bad += 1
         elif sha256(path) != expected:
-            report.fail(f"DIFFERENT  {relative}  (have {sha256(path)[:10]}, delivered {expected[:10]})")
+            flag(f"DIFFERENT  {relative}  (have {sha256(path)[:10]}, delivered {expected[:10]})")
             bad += 1
     if not bad:
         report.ok(f"all {len(manifest)} delivered files are present and identical")
@@ -117,13 +136,13 @@ def check_tools(report: Report, repo: Path) -> None:
         report.warn("NET2_CMD is not set (fine on a machine with open internet)")
 
 
-def check_machine(report: Report, machine_path: Path) -> None:
+def check_machine(report: Report, machine_path: Path, keys=MACHINE_PATHS) -> None:
     print(f"\n-- machine settings ({machine_path})")
     try:
         machine = json.loads(machine_path.read_text())
     except (OSError, ValueError) as error:
         return report.fail(f"cannot read {machine_path}: {error}")
-    for key in MACHINE_PATHS:
+    for key in keys:
         value = machine.get(key)
         if value is None:
             (report.warn if key == "extra_site_packages" else report.fail)(f"{key} is not set")
@@ -132,11 +151,56 @@ def check_machine(report: Report, machine_path: Path) -> None:
         else:
             report.ok(f"{key}: {value}")
     handoff = Path(machine.get("handoff", ""))
-    if handoff.is_dir():
+    if "handoff" in keys and handoff.is_dir():
         (report.ok if (handoff / "run_pipeline.py").is_file() else report.fail)("handoff contains run_pipeline.py")
     work = Path(machine.get("work_root", ""))
     if work.is_dir():
         (report.ok if os.access(work, os.W_OK) else report.fail)(f"work_root is writable")
+
+
+def check_temp(report: Report, user: str | None = None) -> None:
+    """The temp folder must not be inside another user's folder (Morteza's env.sh sets TMPDIR to his)."""
+    import tempfile
+    temp = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
+    user = user or os.environ.get("USER", "")
+    parts = temp.parts
+    root = Path(PERSONAL_ROOT).parts
+    if parts[:len(root)] == root and len(parts) > len(root) and parts[len(root)] != user:
+        report.warn(f"temp folder {temp} is inside {parts[len(root)]}'s folder: export TMPDIR=<your folder>/tmp "
+                    "after sourcing env.sh")
+    else:
+        report.ok(f"temp folder {temp}")
+
+
+def vista4d_root() -> Path:
+    return Path(os.environ.get("VISTA4D_ROOT", DEFAULT_VISTA4D_ROOT))
+
+
+def check_vista4d(report: Report, root: Path) -> None:
+    print(f"\n-- Vista4D ({root}): single shots, Pi3X scenes")
+    python = root / "venv" / "bin" / "python"
+    for label, path in (("venv python", python), ("env.sh", root / "env.sh"),
+                        ("tools/run_pianist.py", root / "tools" / "run_pianist.py"), ("Pi3X model", root / "models" / "Pi3X")):
+        (report.ok if path.exists() else report.fail)(f"{label}" + ("" if path.exists() else f" missing: {path}"))
+    if python.exists():
+        for module in ("numpy", "cv2", "scipy", "OpenEXR"):
+            found = subprocess.run([str(python), "-c", f"import {module}"], capture_output=True).returncode == 0
+            (report.ok if found else report.fail)(f"Vista4D python has {module}" + ("" if found else " (missing)"))
+
+
+def check_long(report: Report, root: Path) -> None:
+    tools = root / "longvideo" / "tools" / "stable_v3"
+    print(f"\n-- long video ({tools})")
+    for relative in ("preprocess_driver.py", "preprocess/prepare_stable_longvideo.py",
+                     "preprocess/render_stable_longvideo.py", "runner/longvideo_runner.py", "runner/longvideo_qa.py"):
+        path = tools / relative
+        (report.ok if path.is_file() else report.fail)(relative + ("" if path.is_file() else " is missing"))
+    runtime = root / "longvideo" / "runtime" / "repo"
+    (report.ok if runtime.is_dir() else report.fail)(f"runtime repo {runtime}" + ("" if runtime.is_dir() else " is missing"))
+    runs = root / "longvideo" / "runs"
+    writable = runs.is_dir() and os.access(runs, os.W_OK)
+    (report.ok if writable else report.warn)(f"{runs} " + ("is writable" if writable else
+                                             "is not writable: existing raw runs work, NEW long clips need it"))
 
 
 def ttm_root(repo: Path) -> Path:
@@ -154,16 +218,23 @@ def check_ttm(report: Report, repo: Path) -> None:
         (report.ok if (root / relative).exists() else report.fail)(relative + ("" if (root / relative).exists() else " is missing"))
 
 
-def run_tests(report: Report, repo: Path, machine_path: Path) -> None:
+def run_tests(report: Report, repo: Path, machine_path: Path, paths=PATHS) -> None:
     print("\n-- tests")
     env = dict(os.environ)
     try:
         env["HANDOFF"] = json.loads(machine_path.read_text())["handoff"]
     except (OSError, ValueError, KeyError):
         pass
+    vpython = vista4d_root() / "venv" / "bin" / "python"
+    vpython = str(vpython) if vpython.exists() else sys.executable
     commands = [([sys.executable, "-m", "unittest", "discover", "-s", "scripts/scene", "-p", "test_*.py"], "scene tests"),
-                ([sys.executable, "-m", "unittest", "discover", "-s", "scripts/ttm", "-p", "test_*.py"], "ttm tests"),
                 (["npm", "run", "test:node"], "node tests")]
+    if "ttm" in paths:
+        commands.append(([sys.executable, "-m", "unittest", "discover", "-s", "scripts/ttm", "-p", "test_*.py"], "ttm tests"))
+    if "vista4d" in paths or "long" in paths:
+        commands.append(([vpython, "-m", "unittest", "discover", "-s", "scripts/vista4d", "-p", "test_*.py"], "vista4d tests"))
+    if "long" in paths:
+        commands.append(([vpython, "-m", "unittest", "discover", "-s", "scripts/longvideo", "-p", "test_*.py"], "long-video tests"))
     for command, label in commands:
         result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
         tail = (result.stderr or result.stdout).strip().splitlines()[-1:] or [""]
@@ -176,14 +247,27 @@ def main(argv=None) -> int:
     ap.add_argument("--manifest", type=Path, default=HERE / "install_manifest.json")
     ap.add_argument("--repo", type=Path, default=REPO)
     ap.add_argument("--run-tests", action="store_true")
+    ap.add_argument("--path", choices=(*PATHS, "all"), default="all",
+                    help="check only what this pipeline needs (default all)")
     args = ap.parse_args(argv)
+    paths = PATHS if args.path == "all" else (("vista4d", "long") if args.path == "long" else (args.path,))
     report = Report()
-    check_files(report, args.repo, args.manifest)
+    print(f"checking: {', '.join(paths)}")
+    check_files(report, args.repo, args.manifest, paths)
     check_tools(report, args.repo)
-    check_machine(report, args.machine)
-    check_ttm(report, args.repo)
+    check_temp(report)
+    if "ttm" in paths:
+        check_machine(report, args.machine)                       # TTM needs every machine path
+    else:
+        check_machine(report, args.machine, keys=("work_root",))  # the Pi3X paths need only work_root
+    if "vista4d" in paths:
+        check_vista4d(report, vista4d_root())
+    if "long" in paths:
+        check_long(report, vista4d_root())
+    if "ttm" in paths:
+        check_ttm(report, args.repo)
     if args.run_tests:
-        run_tests(report, args.repo, args.machine)
+        run_tests(report, args.repo, args.machine, paths)
     print(f"\n{'ALL GOOD' if not report.failed else str(report.failed) + ' problem(s)'}"
           f"{f', {report.warned} warning(s)' if report.warned else ''}")
     return 0 if not report.failed else 1

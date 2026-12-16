@@ -27,6 +27,7 @@ Setup once per machine:
   python3 scripts/scene/build_scene.py --init-machine-from <existing pipeline config.json> --handoff <spatracker_handoff dir> \
       --work-root <folder for heavy outputs> --machine machine.json
 
+--frames N cuts exactly N frames from --start (instead of --seconds); a Vista4D scene uses 49 (scripts/vista4d/new_clip.py).
 Flags: --from <step> forces that step and the later ones, --review stops (exit 3) after `subjects`, --dry-run prints and
 runs nothing, --meters-per-unit F overrides the estimate, --description "..." overrides the VLM's scene description.
 Exit codes: 0 done, 2 bad input, 3 stopped for review, 4 no scale estimate (give --meters-per-unit), 1 a step failed.
@@ -222,18 +223,28 @@ class Scene:
         if not source.is_file():
             raise DriverError(f"video not found: {source}", 2)
         stat = source.stat()
-        digest = sha256_text("ingest-v1", source, stat.st_size, int(stat.st_mtime), a.start, a.seconds)
+        parts = ["ingest-v1", source, stat.st_size, int(stat.st_mtime), a.start, a.seconds]
+        if a.frames:
+            parts.append(f"frames={a.frames}")      # only when given, so scenes cut before --frames existed stay valid
+        digest = sha256_text(*parts)
         if self.done("ingest", digest, [self.clip]):
             return self.banner("ingest", "skipped (unchanged)")
-        self.banner("ingest", f"cutting {a.seconds or 'the whole video'} s from {a.start} s")
+        length = f"{a.frames} frames" if a.frames else f"{a.seconds or 'the whole video'} s"
+        self.banner("ingest", f"cutting {length} from {a.start} s")
         command = ["ffmpeg", "-y", "-v", "error", "-ss", str(a.start), "-i", str(source)]
-        command += ["-t", str(a.seconds)] if a.seconds else []
+        if a.frames:
+            command += ["-frames:v", str(a.frames)]   # exact count: Vista4D's model takes exactly 49 frames
+        elif a.seconds:
+            command += ["-t", str(a.seconds)]
         command += ["-an", "-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p", str(self.clip)]
         code, tail = self.call(command)
         if code != 0:
             self.fail("ingest", code, tail)
         frames = self.count_frames()
         print(f"clip: {frames} frames")
+        if a.frames and frames != a.frames:
+            raise DriverError(f"the clip has {frames} frames, not {a.frames}: the video ends before "
+                              f"{a.start} s + {a.frames} frames", 2)
         if frames > MAX_COMFORT_FRAMES:
             print(f"WARNING: {frames} frames is long for one reconstruction (memory and time); "
                   f"consider --seconds. Continuing.", file=sys.stderr)
@@ -445,6 +456,8 @@ def parse(argv=None):
     ap.add_argument("--prompt", default="", help="the camera request (a hint for what matters)")
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--seconds", type=float)
+    ap.add_argument("--frames", type=int, help="cut exactly this many frames from --start instead of --seconds "
+                                               "(49 for a Vista4D scene)")
     ap.add_argument("--machine", type=Path, default=Path(os.environ.get("SCENE_MACHINE", REPO / "machine.json")))
     ap.add_argument("--meters-per-unit", type=float)
     ap.add_argument("--human-height", type=float, default=estimate_scale.DEFAULT_HEIGHT_M)
@@ -473,6 +486,8 @@ def main(argv=None, services: Services | None = None) -> int:
             raise DriverError("--scene must be lowercase letters, digits and hyphens (it becomes a folder name)", 2)
         if args.seconds is not None and args.seconds <= 0:
             raise DriverError("--seconds must be positive", 2)
+        if args.frames is not None and (args.frames <= 0 or args.seconds is not None):
+            raise DriverError("--frames must be positive and cannot be combined with --seconds", 2)
         if args.meters_per_unit is not None and args.meters_per_unit <= 0:
             raise DriverError("--meters-per-unit must be positive", 2)
         machine = load_machine(args.machine)

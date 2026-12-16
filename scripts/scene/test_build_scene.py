@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -232,6 +233,22 @@ class BuildSceneTest(unittest.TestCase):
         self.assertEqual(bs.main(["--scene", "ok", "--video", "v.mp4", "--machine", str(self.machine), "--seconds", "0"]), 2)
         self.assertEqual(bs.main(["--scene", "ok", "--video", "v.mp4", "--machine", str(self.machine), "--dry-run"]), 0)
         self.assertFalse((self.tmp / "work" / "ok").exists())
+
+    def test_exact_frame_cut(self):
+        """--frames N gives exactly N frames (the test film: 2 s at 10 fps); too few frames left is refused."""
+        code, kinds = self.build("--frames", "7", scene="cut")
+        self.assertEqual(code, 0)
+        ffmpeg = [c for c in self.world.calls if self.world.kind(c) == "ffmpeg"][-1]
+        self.assertEqual(ffmpeg[ffmpeg.index("-frames:v") + 1], "7")
+        self.assertNotIn("-t", ffmpeg)
+        clip = self.tmp / "work" / "cut" / "clip.mp4"
+        self.assertEqual(bs.Scene.count_frames(SimpleNamespace(clip=clip)), 7)
+        code, kinds = self.build("--frames", "7", scene="cut")
+        self.assertEqual((code, kinds), (0, []))                      # unchanged: nothing reruns
+        code, _ = self.build("--frames", "40", "--start", "1", scene="short")
+        self.assertEqual(code, 2)                                     # only 10 frames after 1 s
+        self.assertEqual(bs.main(["--scene", "ok", "--video", "v.mp4", "--machine", str(self.machine),
+                                  "--frames", "49", "--seconds", "2"]), 2)
 
     def test_init_machine_copies_only_machine_settings(self):
         config = self.tmp / "config.json"

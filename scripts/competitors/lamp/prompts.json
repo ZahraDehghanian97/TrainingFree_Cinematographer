@@ -1,0 +1,9 @@
+{
+  "object_text": "A man in a tan jacket walks toward the camera at a steady pace.",
+  "prompts": [
+    {"id": "orbit_left",    "text": "Slow 90 degree orbit to the left around the man as he walks."},
+    {"id": "push_in_rise",  "text": "Push in to a close-up of the man while the camera rises slightly."},
+    {"id": "track_reveal",  "text": "Track alongside the man as he walks, then pull back and up to reveal the ruined street."},
+    {"id": "ground_follow", "text": "Lower the camera to just above the street and follow the man at the same distance as he walks."}
+  ]
+}

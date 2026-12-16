@@ -96,7 +96,9 @@ async function main(): Promise<void> {
     userKeyframes = Array.isArray(document) ? document : document.keyframes;
   }
 
-  const timeline = flattenTimeline(solveTimeline(csl, environment));
+  // events are searched from the shot window's start, like video:prompt (a hand-written CSL is in scene time)
+  const windowStart = args.has("--start") ? Number(args.get("--start")) : 0;
+  const timeline = flattenTimeline(solveTimeline(csl, environment, { eventsNotBefore: windowStart }));
   const outputFps = args.has("--output-fps") ? Number(args.get("--output-fps")) : 16;
   const iterations = args.has("--iterations") ? Number(args.get("--iterations")) : DEFAULT_OPTIONS.iterations;
   const result = optimizeCameraTrajectory({

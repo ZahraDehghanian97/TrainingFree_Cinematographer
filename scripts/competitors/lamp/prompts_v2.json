@@ -1,0 +1,9 @@
+{
+  "object_text": "A man in a tan jacket walks toward the camera at a steady pace.",
+  "prompts": [
+    {"id": "orbit_left_v2",    "text": "Slowly orbit 90 degrees to the left around the man as he walks, keeping the same distance from him."},
+    {"id": "push_in_rise_v2",  "text": "Push in until the man is in a close-up about one metre away, rising about half a metre, while he keeps walking toward the camera."},
+    {"id": "track_reveal_v2",  "text": "Track alongside the man for the first half, then pull back about three metres and rise about two metres, keeping him in frame."},
+    {"id": "ground_follow_v2", "text": "While following the man at the same distance, lower the camera to about 30 centimetres above the ground during the first two seconds, then keep following him at that height."}
+  ]
+}
