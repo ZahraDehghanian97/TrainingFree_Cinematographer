@@ -14,11 +14,105 @@ import { createEnvironmentSubjectVelocitySampler, subjectVelocitySampleRadius } 
 const DEFAULT_VALUE_TOLERANCE = 1e-7;
 const MAX_SCAN_INTERVALS = 100_000;
 
+/**
+ * Measured subjects (tracked people, reconstructed footage) are never exactly still:
+ * body sway and tracking noise keep the instantaneous speed above zero, so a literal
+ * "speed = 0" never happens and "speed > 0" is true from the first frame. Velocity
+ * triggers that mean "stops" or "starts moving" are therefore read as motion states:
+ * the net speed over a short centred window (distance actually covered / time)
+ * against a stop speed. 0.3 m/s sits
+ * between standing sway (a few cm/s) and slow walking (about 0.5 m/s and up).
+ */
+export const DEFAULT_STOP_SPEED = 0.3;   // net speed: see createNetSpeed
+export const DEFAULT_STOP_WINDOW_SECONDS = 0.5;
+
+/** How a velocity trigger is evaluated; see velocityTriggerMeaning. */
+export type EventMeaning = "stopped" | "moving" | "literal";
+
 interface EventPredicate {
   valueAt: (timeSeconds: number) => number;
   matches: (value: number) => boolean;
   threshold: number;
+  /** The comparison actually applied (a motion state compares against the stop speed). */
+  operator: ComparisonOperator;
+  meaning: EventMeaning;
   subjectIds: string[];
+}
+
+function stopSettings(environment: EnvironmentV1): { stopSpeed: number; window: number } {
+  const stopSpeed = environment.evaluation?.stopSpeed ?? DEFAULT_STOP_SPEED;
+  const window = environment.evaluation?.stopWindowSeconds ?? DEFAULT_STOP_WINDOW_SECONDS;
+  if (!Number.isFinite(stopSpeed) || stopSpeed <= 0) throw new Error("evaluation.stopSpeed must be a positive finite number");
+  if (!Number.isFinite(window) || window < 0) throw new Error("evaluation.stopWindowSeconds must be a finite non-negative number");
+  return { stopSpeed, window };
+}
+
+/**
+ * A velocity trigger with no direction whose threshold lies below the stop speed asks
+ * about a motion state, not an exact speed: =, <, <= mean "stopped"; >, >=, != mean
+ * "moving". Every other trigger (a direction, a threshold at or above the stop speed,
+ * any distance trigger) is evaluated literally.
+ */
+export function velocityTriggerMeaning(trigger: EventTrigger, environment: EnvironmentV1): EventMeaning {
+  if (trigger.type !== "velocity" || trigger.direction !== undefined) return "literal";
+  if (!(trigger.speed < stopSettings(environment).stopSpeed)) return "literal";
+  switch (trigger.operator) {
+    case ComparisonOperator.Equal:
+    case ComparisonOperator.LessThan:
+    case ComparisonOperator.LessThanOrEqual:
+      return "stopped";
+    case ComparisonOperator.GreaterThan:
+    case ComparisonOperator.GreaterThanOrEqual:
+    case ComparisonOperator.NotEqual:
+      return "moving";
+    default:
+      return "literal";
+  }
+}
+
+/**
+ * Net speed over a centred window: how far the subject actually got between the
+ * window's ends, divided by its length. Frame-to-frame jitter and body sway go back
+ * and forth and cancel out, where an average of instantaneous speeds would keep
+ * every wobble as motion (its noise floor grows with the jitter, so a noisy track
+ * would never "stop"). Positions are tabulated once on a fine grid and read back by
+ * linear interpolation (the event scan evaluates this thousands of times).
+ *
+ * The window always keeps its full length; at the clip ends it is moved inside the
+ * clip instead of being cut short. A shortened window measures little more than
+ * frame-to-frame jitter, and a jump there reads as a change of state: a track that
+ * looks "moving" over its first few frames and "stopped" once the window is full made
+ * "once the character stops" (onset) fire 0.04 s into the shot and hold the camera
+ * still for the rest of it. A subject still from the first frame is still stopped at
+ * 0; a clip shorter than the window uses its whole length.
+ */
+function createNetSpeed(
+  environment: EnvironmentV1,
+  positionAt: (timeSeconds: number) => Vec3,
+  window: number,
+): (timeSeconds: number) => number {
+  const duration = environment.clock.durationSeconds;
+  const rate = 2 * Math.max(environment.clock.fpsHint ?? 24, 60);
+  const intervals = Math.min(MAX_SCAN_INTERVALS, Math.max(1, Math.ceil(duration * rate)));
+  const step = duration / intervals;
+  if (duration <= 0 || window === 0) return () => 0;
+  const positions = Array.from({ length: intervals + 1 }, (_, index) => positionAt(index * step));
+  const half = Math.max(1, Math.round(window / 2 / step));
+  const span = Math.min(intervals, 2 * half);
+  const net = new Float64Array(intervals + 1);
+  for (let index = 0; index <= intervals; index += 1) {
+    const low = Math.min(Math.max(0, index - half), intervals - span);
+    const high = low + span;
+    const [a, b] = [positions[low]!, positions[high]!];
+    net[index] = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / ((high - low) * step);
+  }
+  return (timeSeconds) => {
+    const position = Math.min(intervals, Math.max(0, timeSeconds / step));
+    const left = Math.floor(position);
+    const right = Math.min(intervals, left + 1);
+    const fraction = position - left;
+    return net[left]! * (1 - fraction) + net[right]! * fraction;
+  };
 }
 
 function resolvedTargetId(target: CameraTargetDescriptor): string {
@@ -53,7 +147,11 @@ function comparisonPredicate(
   }
 }
 
-function createEventPredicate(trigger: EventTrigger, environment: EnvironmentV1): EventPredicate {
+function createEventPredicate(
+  trigger: EventTrigger,
+  environment: EnvironmentV1,
+  interpretMotionStates = false,
+): EventPredicate {
   const epsilon = environment.evaluation?.epsilon ?? DEFAULT_VALUE_TOLERANCE;
   assertFinite(epsilon, "Environment evaluation epsilon", true);
   assertFinite(environment.clock.durationSeconds, "Environment duration", true);
@@ -61,6 +159,7 @@ function createEventPredicate(trigger: EventTrigger, environment: EnvironmentV1)
   let valueAt: EventPredicate["valueAt"];
   let threshold: number;
   let subjectIds: string[];
+  let velocitySubjectId: string | undefined;
   if (trigger.type === "distance") {
     threshold = trigger.distance;
     assertFinite(threshold, "Distance threshold", true);
@@ -83,6 +182,7 @@ function createEventPredicate(trigger: EventTrigger, environment: EnvironmentV1)
     assertFinite(threshold, "Velocity threshold", trigger.direction === undefined);
     const subjectId = resolvedTargetId(trigger.subject);
     subjectIds = [subjectId];
+    velocitySubjectId = subjectId;
     const sampleVelocity = createEnvironmentSubjectVelocitySampler(environment, subjectId);
     let direction: Vec3 | undefined;
     if (trigger.direction !== undefined) {
@@ -107,7 +207,30 @@ function createEventPredicate(trigger: EventTrigger, environment: EnvironmentV1)
     };
   }
   subjectIds.forEach((id) => resolveEnvironmentSubject(environment, id));
-  return { valueAt, threshold, subjectIds, matches: comparisonPredicate(trigger.operator, threshold, epsilon) };
+  const literal = comparisonPredicate(trigger.operator, threshold, epsilon);
+  const meaning = interpretMotionStates ? velocityTriggerMeaning(trigger, environment) : "literal";
+  if (meaning === "literal") {
+    return { valueAt, threshold, subjectIds, operator: trigger.operator, meaning, matches: literal };
+  }
+  const { stopSpeed, window } = stopSettings(environment);
+  const smoothed = createNetSpeed(
+    environment, (time) => sampleEnvironmentSubject(environment, velocitySubjectId!, time).center, window);
+  if (meaning === "stopped") {
+    // A speed that literally meets the rule (an authored key held still) is stopped at
+    // that exact moment; otherwise the averaged speed decides. Reported as 0 so it matches.
+    return {
+      valueAt: (time) => (literal(valueAt(time)) ? 0 : smoothed(time)),
+      threshold: stopSpeed, subjectIds, meaning,
+      operator: ComparisonOperator.LessThanOrEqual,
+      matches: comparisonPredicate(ComparisonOperator.LessThanOrEqual, stopSpeed, epsilon),
+    };
+  }
+  // "Moving" never uses the literal rule: "speed > 0" holds on every noisy frame.
+  return {
+    valueAt: smoothed, threshold: stopSpeed, subjectIds, meaning,
+    operator: ComparisonOperator.GreaterThan,
+    matches: comparisonPredicate(ComparisonOperator.GreaterThan, stopSpeed, epsilon),
+  };
 }
 
 function eventSampleTimes(
@@ -225,9 +348,44 @@ export function eventTriggerMatchesAtSceneTime(
  * require a matching frame sample. A strict result always satisfies its actual
  * predicate instead of advancing an inclusive result by an arbitrary frame.
  */
-export function resolveEventSceneTime(trigger: EventTrigger, environment: EnvironmentV1): number | null {
-  const predicate = createEventPredicate(trigger, environment);
-  const times = eventSampleTimes(trigger, environment, predicate.subjectIds);
+/**
+ * First scene time at or after `notBefore` at which the event condition holds (null: never).
+ * `notBefore` is the start of the shot window: an event of a window that does not start at 0 must be the first one
+ * inside the window, not an earlier occurrence (a condition already true at `notBefore` fires there, exactly as one
+ * true at 0 fires at 0).
+ */
+export function resolveEventSceneTime(
+  trigger: EventTrigger,
+  environment: EnvironmentV1,
+  notBefore = 0,
+  interpretMotionStates = false,
+): number | null {
+  const predicate = createEventPredicate(trigger, environment, interpretMotionStates);
+  if (!Number.isFinite(notBefore) || notBefore < 0) throw new Error(`notBefore must be a finite time >= 0, got ${notBefore}`);
+  if (notBefore > environment.clock.durationSeconds) return null;
+  if (!trigger.onset) return firstMatchingTime(trigger, environment, predicate, notBefore);
+  // Onset: the first moment the condition holds after it has NOT held. Find where it
+  // is first false, then where it is next true.
+  const becameFalse = firstMatchingTime(trigger, environment, negated(predicate), notBefore);
+  return becameFalse === null ? null : firstMatchingTime(trigger, environment, predicate, becameFalse);
+}
+
+function negated(predicate: EventPredicate): EventPredicate {
+  const operator = predicate.operator === ComparisonOperator.Equal ? ComparisonOperator.NotEqual
+    : predicate.operator === ComparisonOperator.NotEqual ? ComparisonOperator.Equal
+      : predicate.operator;   // only = / != use the equality-crossing search below
+  return { ...predicate, operator, matches: (value) => !predicate.matches(value) };
+}
+
+/** First scene time at or after notBefore at which `predicate` holds (null: never). */
+function firstMatchingTime(
+  trigger: EventTrigger,
+  environment: EnvironmentV1,
+  predicate: EventPredicate,
+  notBefore: number,
+): number | null {
+  const all = eventSampleTimes(trigger, environment, predicate.subjectIds);
+  const times = notBefore > 0 ? [notBefore, ...all.filter((time) => time > notBefore)] : all;
   let previousTime = times[0]!;
   let previousValue = predicate.valueAt(previousTime);
   if (predicate.matches(previousValue)) return previousTime;
@@ -256,7 +414,7 @@ export function resolveEventSceneTime(trigger: EventTrigger, environment: Enviro
     for (const rightTime of probes) {
       const rightValue = rightTime === currentTime ? currentValue : predicate.valueAt(rightTime);
       if (predicate.matches(rightValue)) return firstMatchInBracket(predicate, leftTime, rightTime);
-      if (trigger.operator === ComparisonOperator.Equal
+      if (predicate.operator === ComparisonOperator.Equal
         && (leftValue < predicate.threshold) !== (rightValue < predicate.threshold)) {
         const match = equalityMatchInBracket(predicate, leftTime, rightTime, leftValue);
         if (match !== null) return match;
@@ -268,4 +426,55 @@ export function resolveEventSceneTime(trigger: EventTrigger, environment: Enviro
     previousValue = currentValue;
   }
   return null;
+}
+
+export interface EventTriggerDescription {
+  meaning: EventMeaning;
+  /** The rule as evaluated, in words, e.g. "speed of subject_1 equal 0 m/s, read as stopped (0.5 s net speed <= 0.3 m/s)". */
+  rule: string;
+  /** The value that came closest to satisfying the rule from notBefore on, and when (scene s). */
+  closest: number | null;
+  closestAt: number | null;
+}
+
+/** For error messages: what an event trigger asked and how close the scene came. */
+export function describeEventTrigger(
+  trigger: EventTrigger,
+  environment: EnvironmentV1,
+  notBefore = 0,
+  interpretMotionStates = false,
+): EventTriggerDescription {
+  const predicate = createEventPredicate(trigger, environment, interpretMotionStates);
+  const { window } = stopSettings(environment);
+  const unit = trigger.type === "distance" ? "m" : "m/s";
+  const what = trigger.type === "distance"
+    ? `distance ${resolvedTargetId(trigger.object1)}-${resolvedTargetId(trigger.object2)}`
+    : `${trigger.direction ? "velocity along a direction" : "speed"} of ${resolvedTargetId(trigger.subject)}`;
+  const rule = predicate.meaning === "literal"
+    ? `${what} ${trigger.operator} ${trigger.type === "distance" ? trigger.distance : trigger.speed} ${unit}`
+    : `${what} ${trigger.operator} ${trigger.type === "velocity" ? trigger.speed : ""} m/s, read as ${predicate.meaning} `
+      + `(${window} s net speed ${predicate.meaning === "stopped" ? "<=" : ">"} ${predicate.threshold} m/s)`;
+  // Lower values help <, <=, =; higher values help >, >=; = and != compare the gap to the threshold.
+  const score = (value: number): number => {
+    switch (predicate.operator) {
+      case ComparisonOperator.LessThan:
+      case ComparisonOperator.LessThanOrEqual: return value;
+      case ComparisonOperator.GreaterThan:
+      case ComparisonOperator.GreaterThanOrEqual: return -value;
+      case ComparisonOperator.Equal: return Math.abs(value - predicate.threshold);
+      default: return -Math.abs(value - predicate.threshold);
+    }
+  };
+  let closest: number | null = null;
+  let closestAt: number | null = null;
+  for (const time of eventSampleTimes(trigger, environment, predicate.subjectIds)) {
+    if (time < notBefore) continue;
+    const value = predicate.valueAt(time);
+    if (!Number.isFinite(value)) continue;
+    if (closest === null || score(value) < score(closest)) {
+      closest = value;
+      closestAt = time;
+    }
+  }
+  return { meaning: predicate.meaning, rule: trigger.onset ? `${rule}, onset (must become true after being false)` : rule, closest, closestAt };
 }

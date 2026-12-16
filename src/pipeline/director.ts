@@ -31,7 +31,25 @@ import {
   type PipelineModelOptions,
 } from "./model-provider";
 
-const DIRECTOR_PROMPT_VERSION = "camera-director-csl-v10-shared-scene-events";
+/**
+ * Bump on every change to the director's instructions or few-shot examples. It names
+ * draft caches (scripts/et-batch.ts), so new instructions always get fresh drafts and
+ * drafts written under older ones stay reproducible.
+ * v11: motion-state velocity events, scoped events (after), onset, whole-shot conditions.
+ * v12: camera-height vocabulary (boom = pedestal; crane stays crane).
+ * v13: validation requires an unconditional start and checks events' after (src/pipeline/validation.ts);
+ *      the instructions are unchanged, but drafts accepted under v12 validation must not be reused.
+ * v14: a dolly names a subject only when the prompt ties the move to one; never an invented subject
+ *      ("the scene", "the focal point"). Grounding now accepts a subject-free dolly (grounding/validation.ts).
+ *      shotSize only when the prompt names a shot size ("close focus on the action" is not one).
+ * v15: a dolly names the real subject the prompt is about, as target or as context, again (for framing);
+ *      still never an invented one. The optimizer now measures a dolly in the world unless a follow/track
+ *      of the same subject runs with it (optimizer/compiler/dolly-frame.ts), so the subject no longer turns
+ *      a push-in into a retreat next to a walking character.
+ * v16: follow/track only when the prompt asks to follow, track or keep pace (v15's wording made the
+ *      director add a track to "pushes in as the character moves forward").
+ */
+export const DIRECTOR_PROMPT_VERSION = "camera-director-csl-v17-static-only-when-asked";
 const MAX_REPAIR_OUTPUT_CHARS = 16_000;
 
 // Keep the AI SDK generic boundary intentionally shallow. The domain parser
@@ -67,12 +85,23 @@ Timing and intent:
 - Camera acceleration changes camera movement pacing, not scene time. Use relativeFPS only when the user asks to slow, accelerate, or freeze the scene itself. A frozen scene can still have a moving camera; do not add a concurrent static action that would oppose that movement.
 - Omit movement.duration unless the user explicitly requests a duration. The scheduler allocates omitted durations inside the playback window; environment-triggered actions resolve their start from the scene.
 - Distance and velocity events support every comparison operator in the schema and fire on the first matching environment sample, including time zero.
+- An event fires at its first occurrence in the shot. When it must be the next occurrence after another action begins (for example "settles when the character halts" after a push-in that started while they walked), set the event's after to that action's id.
 - Distance thresholds are nonnegative meters. Velocity thresholds are meters per second: without direction compare nonnegative speed magnitude; with a nonzero finite world-space direction vector, normalize it and compare the signed velocity projection. Signed thresholds are allowed only with direction.
+- Subjects are never exactly still. Write "stops" or "stands still" as speed lessThanOrEqual 0 and "starts moving" as speed greaterThan 0, without direction; the runtime reads these as stopped and moving with a tolerance for natural sway and tracking noise.
+- Set onset=true when the event is a change: "stops", "halts", "comes to rest", "starts moving", "begins to walk", "reaches", "arrives". It then fires when the condition becomes true after having been false, so a character who only stops later is not taken as stopped at the first frame. Omit onset for a state that may already hold ("while the character stands still", "as long as they are within 2 m").
+- A condition that holds for the whole shot ("while the character remains stationary, the camera trucks right" with nothing else happening) needs no event: start the action at absoluteTime 0.
 - Compound triggers latch child events: and fires at the latest child event, or at the earliest. Children need not remain true simultaneously; an or branch that never fires does not prevent another branch from firing. An and requires every branch to fire.
 
 Subject rules:
-- dollyIn, dollyOut, arcLeft, arcRight, orbit, follow, and track require movement.targets.
+- arcLeft, arcRight, orbit, follow, and track require movement.targets: they are defined around a subject.
+- dollyIn and dollyOut name as movement.targets the subject the prompt is about: the person or object the camera films, whether the prompt names it as the target of the move ("push in on the man") or as context ("the camera pushes in as the character walks"). The target keeps that subject framed; the dolly itself always travels in the world.
+- Use follow or track only when the prompt asks the camera to follow, track or keep pace with a subject ("follows the runner", "tracks alongside her"). A subject that moves while the camera pushes in or pulls out is not a request to follow it.
+- Use a static action only when the prompt asks the camera to stay still ("the camera holds", "remains stationary", "stops moving"). An action with an event trigger already waits for its event, so never add a static to wait for it: "as the character descends, the camera trucks left" is the truck triggered by the descent (or at absoluteTime 0), with no static before it. A static that runs at the same time as a camera movement cancels that movement.
+- A prompt that names no person or object at all ("the camera pushes in") gives its dolly no movement.targets.
+- Never invent a subject to fill targets. "The scene", "the frame", "the focal point" or "the view" are not subjects; a prompt that names no person or object may have no subject references at all, in movements, constraints or initCamera.
 - truckLeft, truckRight, pedestalUp, and pedestalDown must not have movement.targets; put subjects in framing constraints instead.
+- Camera height words: "boom up", "boom top", "the camera rises" or "lifts" mean pedestalUp; "boom down", "boom bottom", "the camera lowers" or "descends" mean pedestalDown. These move the camera straight up or down without turning it; they are not tilts (tiltUp/tiltDown turn the camera in place). "Crane up" and "crane down" are craneUp and craneDown, never pedestal: a crane is its own move that combines height change with horizontal travel.
+- A combined move such as "the camera trucks right with a boom top" is two concurrent actions with the same trigger: truckRight and pedestalUp.
 - Subject-aware initial framing needs semantic subject references in its targets list. Use cardinality for explicit groups, such as {min:2,max:2} for exactly two actors.
 - Every subjectAware camera constraint needs targets. keepInFrame, maintainDistance, maintainAngle, and avoidOcclusion general constraints also need targets.
 - A subjectAware config uses cameraAngle. Never emit cameraVerticalAngle; that is an internal optimizer loss name, not a CSL field.
@@ -99,6 +128,7 @@ Unspecified values (don't care):
 - Preserve explicit numeric values, including zero. Do not add distances, zoom factors, crane height or horizontal travel, follow delay, lead amount, path, curve intensity, speed keyframes, or relativeFPS that the user did not specify.
 - nonSubjectAware configs may specify only intrinsics, only lookAt, or a partial pose with position and rotation independently omitted. Supplied vectors and rotations must remain complete.
 - A movement subject does not imply an explicit framing constraint. The optimizer handles basic visibility and useful subject scale when framing is unspecified; do not add keepInFrame, shotSize, or composition constraints to request that fallback.
+- Set shotSize only when the prompt names a shot size (close-up, medium shot, wide shot, full shot, extreme close-up). Words about attention, such as "maintaining a close focus on the action", "keeps the focus on" or "stays on the character", are not a shot size; write no shotSize for them.
 
 Prefer the smallest CSL that faithfully preserves the requested shot. Omit optional values instead of guessing, and use the exact enum strings provided by the schema.`;
 
@@ -188,6 +218,22 @@ function fewShotExamples(): Array<{ prompt: string; csl: CameraDirectionDraft }>
           reference: RelativeTimeReference.End, offset: 0,
         },
         movement: { act: CameraMovementType.TiltUp },
+      }] }] },
+    },
+    {
+      // A camera-only prompt: no subject is named, so neither move gets targets.
+      prompt: "دوربین جلو برود، سپس به راست حرکت کند.",
+      csl: { totalDuration: 8, sections: [{ actions: [{
+        id: "push_in",
+        trigger: { type: "absoluteTime", time: 0 },
+        movement: { act: CameraMovementType.DollyIn },
+      }, {
+        id: "truck_right",
+        trigger: {
+          type: "relativeTime", actionId: "push_in",
+          reference: RelativeTimeReference.End, offset: 0,
+        },
+        movement: { act: CameraMovementType.TruckRight },
       }] }] },
     },
     {
@@ -486,5 +532,113 @@ export async function generateCameraDirectionDraft(
     };
   } catch (error) {
     throw new DirectorGenerationError("The repaired CSL failed validation.", error);
+  }
+}
+
+/** What the timeline could not resolve: the action ids and, for each, why (timeline/timing.ts). */
+export interface TimingFailure {
+  actionIds: string[];
+  explanations: string[];
+}
+
+/**
+ * One repair of a draft whose event timing never resolves in the scene, e.g. an onset ("when the character
+ * starts moving right") for a condition that already holds when the shot starts. The director gets its own
+ * draft back with the timeline's explanation and may change only the listed actions; every other action must
+ * come back identical, so a repair cannot quietly rewrite the shot. A repair that changes anything else, or
+ * that fails validation, is an error: the shot then fails exactly as it did before (no silent fallback).
+ */
+export async function repairDraftTiming(
+  prompt: string,
+  durationSeconds: number,
+  draft: CameraDirectionDraft,
+  failure: TimingFailure,
+  options: DirectorGenerationOptions = {},
+): Promise<DirectorGenerationResult> {
+  const director = resolvePipelineModel(getDirectorModelId, options);
+  const repair = resolvePipelineModel(getRepairModelId, repairProviderOptions(options));
+  const repairPrompt = JSON.stringify({
+    task: "repair_unresolved_event_timing",
+    originalRequest: JSON.parse(generationPrompt(prompt, durationSeconds, options.sceneEvents)) as unknown,
+    previousOutput: draft,
+    unresolvedActions: failure.actionIds.map((id, index) => ({ id, whyItNeverStarts: failure.explanations[index] })),
+    instructions: "The timeline could not start the listed actions in this scene; the reason is given for each. "
+      + "Return the whole CSL again. For the listed actions you may change only how their event is anchored: "
+      + "\"onset\" (a change versus a state that may already hold when the shot starts) and \"after\". Keep the "
+      + "event itself exactly as written (its subject, operator, speed or distance, and trigger type), keep their "
+      + "movement and constraints, and keep every other action exactly as it is, with the same ids. If no such "
+      + "change lets the event happen, return the draft unchanged.",
+  }, null, 2);
+
+  let repaired: GeneratedCandidate;
+  try {
+    repaired = await generateCandidate(repair.model, repair.id, repairPrompt, options,
+      `${DIRECTOR_PROMPT_VERSION}:timing-repair`);
+  } catch (error) {
+    if (options.abortSignal?.aborted) throw error;
+    if (!isStructuredGenerationFailure(error)) throw error;
+    throw new DirectorGenerationError("The director model could not repair the event timing.", error);
+  }
+  let repairedDraft: CameraDirectionDraft;
+  try {
+    repairedDraft = parseCandidate(repaired.candidate, durationSeconds);
+  } catch (error) {
+    throw new DirectorGenerationError("The timing-repaired CSL failed validation.", error);
+  }
+  assertOnlyListedActionsChanged(draft, repairedDraft, failure.actionIds);
+  return {
+    draft: repairedDraft,
+    modelId: director.id,
+    repairModelId: repair.id,
+    repairAttempts: 1,
+    usage: repaired.usage,
+    finishReason: repaired.finishReason,
+    ...(repaired.responseId === undefined ? {} : { responseId: repaired.responseId }),
+  };
+}
+
+/** A trigger without its anchoring fields (onset, after), at every level of a compound trigger. */
+function eventMeaning(trigger: unknown): unknown {
+  if (!trigger || typeof trigger !== "object" || Array.isArray(trigger)) return trigger;
+  const { onset: _onset, after: _after, ...rest } = trigger as Record<string, unknown>;
+  if (Array.isArray(rest.triggers)) rest.triggers = rest.triggers.map(eventMeaning);
+  return rest;
+}
+
+/**
+ * Same action ids, every action outside `allowed` unchanged, and in the listed actions only the anchoring of the
+ * event (onset, after) changed: the event itself, the movement and the constraints stay as written. A repair may
+ * fix how an event is read ("onset" on a state that already holds), never redefine it until it fires (a "halt"
+ * that becomes "slower than 0.5 m/s"). All compared as canonical JSON.
+ */
+export function assertOnlyListedActionsChanged(
+  before: CameraDirectionDraft,
+  after: CameraDirectionDraft,
+  allowed: readonly string[],
+): void {
+  const canonical = (value: unknown): string => JSON.stringify(value, (_key, item: unknown) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
+      : item);
+  const byId = (draft: CameraDirectionDraft): Map<string, unknown> => new Map(
+    draft.sections.flatMap((section) => section.actions.map((action) => [action.id, action] as const)));
+  const original = byId(before);
+  const repaired = byId(after);
+  const missing = [...original.keys()].filter((id) => !repaired.has(id));
+  const added = [...repaired.keys()].filter((id) => !original.has(id));
+  const changed = [...original.keys()].filter((id) => !allowed.includes(id) && repaired.has(id)
+    && canonical(original.get(id)) !== canonical(repaired.get(id)));
+  const anchorOnly = (action: unknown): unknown => {
+    const { trigger, ...rest } = action as Record<string, unknown>;
+    return { ...rest, trigger: eventMeaning(trigger) };
+  };
+  changed.push(...allowed.filter((id) => original.has(id) && repaired.has(id)
+    && canonical(anchorOnly(original.get(id))) !== canonical(anchorOnly(repaired.get(id))))
+    .map((id) => `${id} (beyond onset/after)`));
+  if (missing.length || added.length || changed.length) {
+    const detail = [missing.length ? `removed: ${missing.join(", ")}` : "", added.length ? `added: ${added.join(", ")}` : "",
+      changed.length ? `changed: ${changed.join(", ")}` : ""].filter(Boolean).join("; ");
+    throw new DirectorGenerationError(`The timing repair changed actions it was not asked to change (${detail}).`,
+      new Error(detail));
   }
 }
